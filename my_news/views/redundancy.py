@@ -104,48 +104,35 @@ def test_redundancy(request):
             created_at__gte=day_start,
             created_at__lt=day_end,
         )
-        total_today = news_today_qs.count()
+        # Una sola consulta agregada para la barra de estadísticas.
+        counts = news_today_qs.aggregate(
+            total=Count('id'),
+            redundant=Count('id', filter=Q(is_redundant=True)),
+            filtered_ai=Count('id', filter=Q(is_ai_filtered=True, is_redundant=False)),
+            filtered_keyword=Count(
+                'id',
+                filter=Q(filtered_by__isnull=False, is_redundant=False, is_ai_filtered=False),
+            ),
+        )
+        total_today = counts['total']
 
         # Las filas de las tres pestañas las pide `redundancy_rows` al abrirlas.
 
         # Calcular estadísticas para la barra (lógica revisada para exclusividad)
         if total_today > 0:
-            # 1. Redundantes (máxima prioridad)
-            redundant_today_count = news_today_qs.filter(is_redundant=True).count()
-
-            # 2. Filtradas IA (pero NO redundantes)
-            filtered_ai_today_count = news_today_qs.filter(
-                is_ai_filtered=True,
-                is_redundant=False
-            ).count()
-
-            # 3. Filtradas Keyword (pero NO redundantes NI IA)
-            filtered_keyword_today_count = news_today_qs.filter(
-                filtered_by__isnull=False,
-                is_redundant=False,
-                is_ai_filtered=False
-            ).count()
-
-            # 4. Visibles (las restantes: no redundantes, no IA, no keyword)
-            # Simplificado: Total - Redundantes - Filtradas IA - Filtradas Keyword
-            visible_today_count = total_today - redundant_today_count - filtered_ai_today_count - filtered_keyword_today_count
-            # Asegurar que no sea negativo por algún caso extraño
-            visible_today_count = max(0, visible_today_count)
-
-            # Verificación (opcional, pero útil para depurar)
-            calculated_total = visible_today_count + filtered_keyword_today_count + filtered_ai_today_count + redundant_today_count
-            if calculated_total != total_today:
-                 # Si esto sigue ocurriendo, hay un estado de noticia no contemplado
-                 logger.warning(f"[LOGICA EXCLUSIVA] Suma ({calculated_total}) no coincide con total ({total_today}).")
-                 # Como fallback, ajustamos visibles para cuadrar, aunque indica un problema subyacente
-                 visible_today_count = total_today - filtered_keyword_today_count - filtered_ai_today_count - redundant_today_count
-                 visible_today_count = max(0, visible_today_count)
+            redundant_today_count = counts['redundant']
+            filtered_ai_today_count = counts['filtered_ai']
+            filtered_keyword_today_count = counts['filtered_keyword']
+            visible_today_count = max(
+                0,
+                total_today - redundant_today_count - filtered_ai_today_count - filtered_keyword_today_count,
+            )
 
             # Calcular porcentajes
-            visible_perc = (visible_today_count / total_today) * 100 if total_today > 0 else 0
-            keyword_perc = (filtered_keyword_today_count / total_today) * 100 if total_today > 0 else 0
-            ai_perc = (filtered_ai_today_count / total_today) * 100 if total_today > 0 else 0
-            redundant_perc = (redundant_today_count / total_today) * 100 if total_today > 0 else 0
+            visible_perc = (visible_today_count / total_today) * 100
+            keyword_perc = (filtered_keyword_today_count / total_today) * 100
+            ai_perc = (filtered_ai_today_count / total_today) * 100
+            redundant_perc = (redundant_today_count / total_today) * 100
         else:
             visible_today_count = 0
             filtered_keyword_today_count = 0

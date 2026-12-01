@@ -15,7 +15,7 @@ import requests
 import os
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
-import numpy as np
+import math
 from django.db.models import Max
 import hashlib
 import json
@@ -82,11 +82,11 @@ class EmbeddingService:
     @staticmethod
     def _normalize(values):
         """Normaliza L2 (recomendado para dims != 3072)."""
-        vec = np.array(values, dtype=np.float32)
-        norm = np.linalg.norm(vec)
-        if norm > 0:
-            vec = vec / norm
-        return list(map(float, vec.tolist()))
+        vec = [float(v) for v in values]
+        norm = math.sqrt(sum(v * v for v in vec))
+        if norm > 0.0:
+            return [v / norm for v in vec]
+        return vec
 
     @staticmethod
     def generate_embeddings_batch(texts, client, max_retries=3):
@@ -233,23 +233,13 @@ class EmbeddingService:
         """Calcula la similitud del coseno entre dos embeddings"""
         if not embedding1 or not embedding2:
             return 0.0
-            
-        # Convertir a numpy arrays para cálculos eficientes
-        vec1 = np.array(embedding1, dtype=np.float32)
-        vec2 = np.array(embedding2, dtype=np.float32)
-        
-        # Normalizar los vectores con protección de norma 0
-        n1 = np.linalg.norm(vec1)
-        n2 = np.linalg.norm(vec2)
-        if n1 == 0 or n2 == 0:
+
+        n1 = math.sqrt(sum(x * x for x in embedding1))
+        n2 = math.sqrt(sum(y * y for y in embedding2))
+        if n1 == 0.0 or n2 == 0.0:
             return 0.0
-        norm_vec1 = vec1 / n1
-        norm_vec2 = vec2 / n2
-        
-        # Calcular similitud del coseno
-        similarity = np.dot(norm_vec1, norm_vec2)
-        
-        return float(similarity)
+
+        return float(sum(x * y for x, y in zip(embedding1, embedding2)) / (n1 * n2))
     
     @staticmethod
     def check_redundancy(news_item, client, recent_news_cache=None, vector_index=None):

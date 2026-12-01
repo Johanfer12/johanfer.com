@@ -148,9 +148,13 @@ def word_filter_rows(request):
         offset = 0
 
     rows, matched, offset, has_more = _word_filter_page(search, state, order, offset)
-    html = ''.join(
-        render_to_string('feed_management_word_card.html', {'filter': word_filter}, request=request)
-        for word_filter in rows
+    html = (
+        render_to_string(
+            'feed_management_word_cards.html',
+            {'word_filters': rows},
+            request=request,
+        )
+        if rows else ''
     )
     return JsonResponse({
         'status': 'success',

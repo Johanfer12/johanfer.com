@@ -60,6 +60,10 @@ class WatchedItem(models.Model):
         verbose_name_plural = 'Vistos'
         indexes = [
             models.Index(fields=['-watched_at'], name='watched_at_idx'),
+            models.Index(fields=['created_at'], name='watched_created_at_idx'),
+            models.Index(fields=['simkl_id'], name='watched_simkl_id_idx'),
+            models.Index(fields=['source'], name='watched_source_idx'),
+            models.Index(fields=['media_type', 'tmdb_id'], name='watched_type_tmdb_idx'),
         ]
 
     @staticmethod

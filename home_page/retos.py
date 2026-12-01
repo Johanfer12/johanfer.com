@@ -7,6 +7,7 @@ agruparlos. Cada uno tiene su módulo de datos (este, `retos_economia` y
 función devuelve el contexto de su plantilla, y en `datos_graficas` lo que
 viaja a la página como JSON (id del <script> → valor).
 """
+from functools import lru_cache
 
 TEMAS = (
     ('clima', 'Cambio climático'),
@@ -444,18 +445,49 @@ def aire_para_grafica():
     }
 
 
+def _resolver_3x3(matriz, rhs):
+    """Eliminación gaussiana con pivoteo parcial para un sistema 3x3."""
+    a = [list(fila) + [valor] for fila, valor in zip(matriz, rhs)]
+    for col in range(3):
+        pivote = max(range(col, 3), key=lambda f: abs(a[f][col]))
+        a[col], a[pivote] = a[pivote], a[col]
+        for fila in range(col + 1, 3):
+            factor = a[fila][col] / a[col][col]
+            for k in range(col, 4):
+                a[fila][k] -= factor * a[col][k]
+    sol = [0.0, 0.0, 0.0]
+    for fila in range(2, -1, -1):
+        sol[fila] = (a[fila][3] - sum(a[fila][k] * sol[k] for k in range(fila + 1, 3))) / a[fila][fila]
+    return sol
+
+
+def _polyfit_cuadratico(xs, ys):
+    """Ajuste por mínimos cuadrados y = a*x^2 + b*x + c sin cargar numpy."""
+    n = float(len(xs))
+    s1 = sum(xs)
+    s2 = sum(x * x for x in xs)
+    s3 = sum(x * x * x for x in xs)
+    s4 = sum(x * x * x * x for x in xs)
+    sy = sum(ys)
+    sxy = sum(x * y for x, y in zip(xs, ys))
+    sx2y = sum(x * x * y for x, y in zip(xs, ys))
+    return _resolver_3x3(
+        [[s4, s3, s2], [s3, s2, s1], [s2, s1, n]],
+        [sx2y, sxy, sy],
+    )
+
+
 def nivel_mar_para_grafica():
     """Medias anuales medidas y la prolongación de la tendencia hasta 2030.
 
     La prolongación es un ajuste cuadrático por mínimos cuadrados, así que
     recoge la aceleración; se desplaza para empezar en el último dato medido.
     """
-    import numpy as np  # solo la usa esta vista: no se paga al importar el módulo
-
-    anios = np.array(list(NIVEL_MAR_CM), dtype=float)
-    valores = np.array(list(NIVEL_MAR_CM.values()))
-    coef = np.polyfit(anios - 2010, valores, 2)
-    ajuste = lambda y: float(np.polyval(coef, y - 2010))
+    anios = [float(a) for a in NIVEL_MAR_CM]
+    valores = [float(v) for v in NIVEL_MAR_CM.values()]
+    xs = [a - 2010.0 for a in anios]
+    c2, c1, c0 = _polyfit_cuadratico(xs, valores)
+    ajuste = lambda y: ((c2 * (y - 2010.0)) + c1) * (y - 2010.0) + c0
     ultimo = int(anios[-1])
     proyeccion = {y: round(NIVEL_MAR_CM[ultimo] + ajuste(y) - ajuste(ultimo), 1)
                   for y in range(ultimo + 1, NIVEL_MAR_PROYECCION_HASTA + 1)}
@@ -468,18 +500,21 @@ def nivel_mar_para_grafica():
 
 
 def _pendiente_mm_anio(desde, hasta):
-    import numpy as np
+    anios = [float(a) for a in range(desde, hasta + 1)]
+    valores = [float(NIVEL_MAR_CM[int(a)]) for a in anios]
+    mx = sum(anios) / len(anios)
+    my = sum(valores) / len(valores)
+    num = sum((x - mx) * (y - my) for x, y in zip(anios, valores))
+    den = sum((x - mx) ** 2 for x in anios)
+    return (num / den) * 10.0
 
-    anios = np.arange(desde, hasta + 1, dtype=float)
-    valores = np.array([NIVEL_MAR_CM[int(a)] for a in anios])
-    return float(np.polyfit(anios, valores, 1)[0]) * 10
 
-
-def resumen_aire_y_nivel():
+def resumen_aire_y_nivel(nivel_grafica=None):
     """Cifras de los textos de las dos gráficas, con coma decimal."""
     acumulado = {y: _en_preindustrial(v) for y, v in AIRE_ACUMULADO_NOAA.items()}
     mas_calido = max(AIRE_ANUAL_NOAA, key=AIRE_ANUAL_NOAA.get)
     ultimo = max(NIVEL_MAR_CM)
+    nivel = nivel_grafica if nivel_grafica is not None else nivel_mar_para_grafica()
     return {
         'aire_anio_record': mas_calido,
         'aire_valor_record': _coma(_en_preindustrial(AIRE_ANUAL_NOAA[mas_calido]), 2),
@@ -493,17 +528,19 @@ def resumen_aire_y_nivel():
         'nivel_cm': _coma(NIVEL_MAR_CM[ultimo], 1),
         'nivel_ritmo_inicio': _coma(_pendiente_mm_anio(1993, 2002), 1),
         'nivel_ritmo_actual': _coma(_pendiente_mm_anio(ultimo - 9, ultimo), 1),
-        'nivel_2030': _coma(nivel_mar_para_grafica()['proyeccion_final'], 1),
+        'nivel_2030': _coma(nivel['proyeccion_final'], 1),
     }
 
 
+@lru_cache(maxsize=1)
 def contexto_clima():
+    nivel = nivel_mar_para_grafica()
     return {
         'limites': LIMITES_PLANETARIOS,
         'limites_superados': sum(1 for l in LIMITES_PLANETARIOS if l['superado']),
         'limites_total': len(LIMITES_PLANETARIOS),
         'nino34_comparacion': comparacion_nino34(),
-        'resumen': {**resumen_mar_y_co2(), **resumen_aire_y_nivel()},
+        'resumen': {**resumen_mar_y_co2(), **resumen_aire_y_nivel(nivel)},
         'info': INFO_GRAFICAS,
         'datos_graficas': {
             'retos-limites': LIMITES_PLANETARIOS,
@@ -516,16 +553,18 @@ def contexto_clima():
                 'limite': CO2_LIMITE_SEGURO,
             },
             'retos-aire': aire_para_grafica(),
-            'retos-nivel': nivel_mar_para_grafica(),
+            'retos-nivel': nivel,
         },
     }
 
 
+@lru_cache(maxsize=1)
 def _contexto_economia():
     from . import retos_economia
     return retos_economia.contexto()
 
 
+@lru_cache(maxsize=1)
 def _contexto_ia():
     from . import retos_ia
     return retos_ia.contexto()

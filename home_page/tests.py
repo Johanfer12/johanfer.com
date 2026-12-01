@@ -1708,3 +1708,37 @@ class SecurityAndInputHardeningTests(TestCase):
                 resp = self.client.post('/visitas/', {'delete_one': bad_id})
                 self.assertIn(resp.status_code, (200, 302))
 
+    def test_retos_clima_computes_trends_without_numpy(self):
+        import sys
+        from . import retos
+
+        retos.contexto_clima.cache_clear()
+        with patch.dict(sys.modules, {'numpy': None}):
+            ctx = retos.contexto_clima()
+        self.assertEqual(ctx['resumen']['nivel_2030'], '13,2')
+        self.assertEqual(ctx['resumen']['nivel_ritmo_inicio'], '2,8')
+        self.assertEqual(ctx['resumen']['nivel_ritmo_actual'], '3,9')
+
+    def test_bot_and_404_visits_do_not_create_db_session(self):
+        from django.contrib.sessions.models import Session
+
+        Session.objects.all().delete()
+        self.client.get(
+            '/about/',
+            HTTP_ACCEPT='text/html',
+            HTTP_USER_AGENT='curl/8.5.0',
+        )
+        self.client.get(
+            '/no-existe-esta-ruta/',
+            HTTP_ACCEPT='text/html',
+            HTTP_USER_AGENT='Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Firefox/153.0',
+        )
+        self.assertEqual(Session.objects.count(), 0)
+
+    def test_site_nav_ignores_external_referer(self):
+        response = self.client.get(
+            '/about/',
+            HTTP_REFERER='https://externo.example/bookshelf/',
+        )
+        self.assertIsNone(response.context['site_nav']['back'])
+

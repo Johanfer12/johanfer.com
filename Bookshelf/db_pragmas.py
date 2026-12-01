@@ -32,12 +32,19 @@ from django.db.backends.signals import connection_created
 from django.dispatch import receiver
 
 
+_wal_configured = set()
+
+
 @receiver(connection_created)
 def aplicar_pragmas_sqlite(sender, connection, **kwargs):
     if connection.vendor != 'sqlite':
         return
+    db_name = str(connection.settings_dict.get('NAME') or '')
     with connection.cursor() as cursor:
-        cursor.execute('PRAGMA journal_mode=WAL;')
+        # busy_timeout primero para que cualquier PRAGMA posterior respete la espera.
+        cursor.execute('PRAGMA busy_timeout=20000;')
+        if db_name and db_name != ':memory:' and db_name not in _wal_configured:
+            cursor.execute('PRAGMA journal_mode=WAL;')
+            _wal_configured.add(db_name)
         cursor.execute('PRAGMA synchronous=NORMAL;')
         cursor.execute('PRAGMA temp_store=MEMORY;')
-        cursor.execute('PRAGMA busy_timeout=5000;')

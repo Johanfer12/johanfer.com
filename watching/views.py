@@ -134,17 +134,39 @@ def _cards_fingerprint():
     filas = WatchedItem.objects.aggregate(
         total=Count('id'), ultimo=Max('id'), creado=Max('created_at'),
     )
-    estado = SimklSyncState.objects.filter(pk=1).values_list('last_synced_at', flat=True).first()
-    return filas['total'], filas['ultimo'], filas['creado'], estado
+    estado = (
+        SimklSyncState.objects
+        .filter(pk=1)
+        .values_list('last_synced_at', 'pending_ids')
+        .first()
+    )
+    synced_at, pending_raw = estado if estado else (None, '')
+    return filas['total'], filas['ultimo'], filas['creado'], synced_at, pending_raw or ''
+
+
+def _parse_pending_ids(raw):
+    if not raw:
+        return frozenset()
+    return frozenset(int(x) for x in raw.split(',') if x.strip().isdigit())
 
 
 def _build_cards():
     # Orden por fecha desc; en empate (p.ej. una temporada marcada de golpe con la
     # misma fecha) gana el episodio más alto, para que "Último" sea el finale real.
-    items = list(WatchedItem.objects.order_by('-watched_at', '-season', '-episode'))
+    # Se difiere `overview` en el barrido general (solo se lee para la fila más
+    # reciente de cada obra, evitando cargar miles de sinopsis repetidas).
+    items = list(WatchedItem.objects.defer('overview').order_by('-watched_at', '-season', '-episode'))
     show_cards, movie_cards = _group_by_media(items)
+    latest_ids = [card['latest'].pk for card in show_cards] + [card['latest'].pk for card in movie_cards]
+    overviews = (
+        dict(WatchedItem.objects.filter(pk__in=latest_ids).values_list('pk', 'overview'))
+        if latest_ids else {}
+    )
+    for card in show_cards:
+        card['latest'].overview = overviews.get(card['latest'].pk, '')
     _apply_arcs(show_cards)
     for card in movie_cards:
+        card['latest'].overview = overviews.get(card['latest'].pk, '')
         card['poster_name'] = card['latest'].poster_name
     return show_cards, movie_cards
 
@@ -171,7 +193,7 @@ def _grouped_cards():
                 huella=huella, hasta=time.monotonic() + CARDS_CACHE_TTL, cards=cards,
             )
     show_cards, movie_cards = cards
-    return [dict(c) for c in show_cards], [dict(c) for c in movie_cards]
+    return [dict(c) for c in show_cards], [dict(c) for c in movie_cards], _parse_pending_ids(huella[4])
 
 
 @receiver([post_save, post_delete], sender=WatchedItem)
@@ -205,13 +227,12 @@ def watching(request):
         orden = 'fecha_desc'
     query = (request.GET.get('q') or '').strip()
 
-    show_cards, movie_cards = _grouped_cards()
+    show_cards, movie_cards, pending_works = _grouped_cards()
 
     # "Viendo" = le quedan episodios por delante del último que vi (los calcula el sync
     # con el catálogo de Simkl) y lo vi hace poco. Hacen falta las dos condiciones: sin
     # la ventana, el listón resucitaría en cuanto Simkl añada los episodios de una
     # temporada anunciada; sin los pendientes, lo llevaría todo lo recién terminado.
-    pending_works = SimklSyncState.load().pending_tmdb_ids
     watching_cutoff = timezone.now() - timedelta(days=WATCHING_WINDOW_DAYS)
     for card in show_cards:
         card['is_watching'] = (

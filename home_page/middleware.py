@@ -1,3 +1,5 @@
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import ipaddress
 import json
@@ -149,6 +151,16 @@ def js_already_seen(request):
     return any(cache.get(key) for key in _js_seen_keys(request))
 
 
+# Serializa cambios en bot_reason entre confirm_js y el hilo de ipwho.is.
+_bot_reason_lock = threading.Lock()
+# Pool acotado para consultas de operador: evita desbordar hilos y duplicar
+# peticiones a ipwho.is cuando llega una ráfaga de la misma IP o de escáneres.
+_isp_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='visit-isp')
+_isp_lock = threading.Lock()
+_isp_inflight = {}
+_ISP_MAX_PENDING_IPS = 64
+
+
 def confirm_js(request):
     """Este navegador ejecutó la página: quita «sin-javascript» de sus
     visitas recientes y lo recuerda un rato.
@@ -175,14 +187,16 @@ def confirm_js(request):
     if visitor_id:
         same_browser |= Q(visitor_id=visitor_id)
     changed = 0
-    recent = VisitLog.objects.filter(
-        same_browser, visited_at__gte=since, bot_reason__contains=bot_detection.NO_JS,
-    )
-    for visit_id, bot_reason in recent.values_list('id', 'bot_reason'):
-        VisitLog.objects.filter(pk=visit_id).update(
-            bot_reason=bot_detection.remove_reason(bot_reason, bot_detection.NO_JS),
+    with _bot_reason_lock:
+        recent = VisitLog.objects.filter(
+            same_browser, visited_at__gte=since, bot_reason__contains=bot_detection.NO_JS,
         )
-        changed += 1
+        by_reason = defaultdict(list)
+        for visit_id, bot_reason in recent.values_list('id', 'bot_reason'):
+            by_reason[bot_reason].append(visit_id)
+        for bot_reason, visit_ids in by_reason.items():
+            cleaned = bot_detection.remove_reason(bot_reason, bot_detection.NO_JS)
+            changed += VisitLog.objects.filter(pk__in=visit_ids).update(bot_reason=cleaned)
     if changed:
         invalidate_badge()
     return changed
@@ -291,15 +305,25 @@ class VisitLogMiddleware:
         return model, os_label(platform, version)[:60]
 
     @classmethod
-    def _bot_reason(cls, request, ip, user_agent):
+    def _bot_signals(cls, request, ip, user_agent):
         when = dj_timezone.localdate()
         if cls._is_cloudflare_ip(request, ip):
             reasons = bot_detection.request_reasons(request, user_agent, when)
         else:
             # Por la LAN (http) Chrome no manda Client Hints: solo el UA.
             reasons = bot_detection.user_agent_reasons(user_agent, when)
-        reasons += bot_detection.path_reasons(request.path)
-        if not js_already_seen(request):
+        if getattr(request, 'resolver_match', None) is None:
+            reasons += bot_detection.path_reasons(request.path)
+        return reasons
+
+    @classmethod
+    def _bot_reason(cls, request, ip, user_agent, *, base_reasons=None, isp=''):
+        reasons = list(cls._bot_signals(request, ip, user_agent) if base_reasons is None else base_reasons)
+        if isp:
+            for reason in bot_detection.isp_reasons(isp):
+                if reason not in reasons:
+                    reasons.append(reason)
+        if not js_already_seen(request) and bot_detection.NO_JS not in reasons:
             reasons.append(bot_detection.NO_JS)
         return ','.join(reasons)[:120]
 
@@ -372,8 +396,14 @@ class VisitLogMiddleware:
         if not ip:
             return
 
-        visitor_id = self._get_or_create_visitor_id(request)
         user_agent = (request.headers.get('User-Agent') or '')[:1500]
+        base_reasons = self._bot_signals(request, ip, user_agent)
+        # No crear fila en django_session para bots ni respuestas 4xx/5xx:
+        # evita inflar la tabla y escribir en la SD en cada escáner sin cookies.
+        if response.status_code >= 400 or base_reasons:
+            visitor_id = get_visitor_id(request)
+        else:
+            visitor_id = self._get_or_create_visitor_id(request)
         hints = self._client_hints(request)
 
         if hints is not None:
@@ -386,13 +416,19 @@ class VisitLogMiddleware:
             if completed:
                 return
 
-        if self._is_public_ip(ip):
+        is_public = self._is_public_ip(ip)
+        if is_public:
             country, country_code = self._resolve_country(
                 ip, self._cloudflare_country_code(request, ip),
             )
+            known_isp = self._known_isp(ip)
         else:
             country, country_code = 'Local', ''
+            known_isp = ''
 
+        bot_reason = self._bot_reason(
+            request, ip, user_agent, base_reasons=base_reasons, isp=known_isp,
+        )
         visit = VisitLog.objects.create(
             ip_address=ip,
             visitor_id=visitor_id,
@@ -404,14 +440,19 @@ class VisitLogMiddleware:
             device_model=hints[0] if hints else '',
             os_version=hints[1] if hints else '',
             language=self._language(request),
-            city=self._cloudflare_city(request, ip) if self._is_public_ip(ip) else '',
-            bot_reason=self._bot_reason(request, ip, user_agent),
+            city=self._cloudflare_city(request, ip) if is_public else '',
+            isp=known_isp,
+            bot_reason=bot_reason,
         )
 
-        # El contador de la cabecera se recalcula en la siguiente página.
-        invalidate_badge()
+        # Solo invalida la insignia si esta visita entra en el conteo de Colombia.
+        if not bot_reason and (
+            (country_code or '').upper() == 'CO'
+            or 'colombia' in (country or '').lower()
+        ):
+            invalidate_badge()
 
-        if self._is_public_ip(ip):
+        if is_public and not known_isp:
             self._fill_isp(visit.pk, ip)
 
     @classmethod
@@ -437,39 +478,73 @@ class VisitLogMiddleware:
     @classmethod
     def _fill_isp(cls, visit_id, ip):
         """Anota el operador de la visita: al momento si ya se conoce, si no
-        en un hilo aparte que pregunta a ipwho.is."""
+        en un pool acotado que pregunta a ipwho.is una sola vez por IP."""
         known = cls._known_isp(ip)
         if known:
             cls._store_isp(visit_id, known)
             return
-        if cls.ISP_LOOKUP_IN_THREAD:
-            threading.Thread(
-                target=cls._lookup_and_store_isp, args=(visit_id, ip), daemon=True,
-            ).start()
-        else:
-            cls._lookup_and_store_isp(visit_id, ip)
-
-    @staticmethod
-    def _store_isp(visit_id, isp):
-        """Guarda el operador y, si es un centro de datos, lo suma a los
-        motivos de robot. Va aparte porque el operador llega después de
-        crear la visita (en el hilo de ipwho.is)."""
-        update = {'isp': isp}
-        extra = bot_detection.isp_reasons(isp)
-        if extra:
-            current = VisitLog.objects.filter(pk=visit_id).values_list('bot_reason', flat=True).first()
-            if current is not None:
-                update['bot_reason'] = bot_detection.add_reasons(current, extra)
-        VisitLog.objects.filter(pk=visit_id).update(**update)
-        if extra:
-            invalidate_badge()
+        if not cls.ISP_LOOKUP_IN_THREAD:
+            cls._lookup_and_store_isp([visit_id], ip)
+            return
+        with _isp_lock:
+            pending = _isp_inflight.get(ip)
+            if pending is not None:
+                pending.append(visit_id)
+                return
+            if len(_isp_inflight) >= _ISP_MAX_PENDING_IPS:
+                return
+            _isp_inflight[ip] = [visit_id]
+        _isp_executor.submit(cls._run_isp_lookup, ip)
 
     @classmethod
-    def _lookup_and_store_isp(cls, visit_id, ip):
+    def _run_isp_lookup(cls, ip):
+        try:
+            isp = cls._lookup_isp(ip)
+        except Exception:
+            log_swallowed_error('la consulta del operador')
+            isp = ''
+        with _isp_lock:
+            visit_ids = _isp_inflight.pop(ip, [])
+        try:
+            if isp and visit_ids:
+                cls._store_isp_batch(visit_ids, isp)
+        except Exception:
+            log_swallowed_error('la consulta del operador')
+        finally:
+            # El hilo abrió su propia conexión a la base: cerrarla.
+            close_old_connections()
+
+    @staticmethod
+    def _store_isp_batch(visit_ids, isp):
+        """Guarda el operador y, si es un centro de datos, lo suma a los
+        motivos de robot sin pisar cambios concurrentes de confirm_js."""
+        extra = bot_detection.isp_reasons(isp)
+        if not extra:
+            VisitLog.objects.filter(pk__in=visit_ids).update(isp=isp)
+            return
+        with _bot_reason_lock:
+            by_reason = defaultdict(list)
+            for visit_id, current in VisitLog.objects.filter(pk__in=visit_ids).values_list('id', 'bot_reason'):
+                by_reason[current].append(visit_id)
+            for current, ids in by_reason.items():
+                VisitLog.objects.filter(pk__in=ids).update(
+                    isp=isp,
+                    bot_reason=bot_detection.add_reasons(current, extra),
+                )
+        invalidate_badge()
+
+    @classmethod
+    def _store_isp(cls, visit_id, isp):
+        cls._store_isp_batch([visit_id], isp)
+
+    @classmethod
+    def _lookup_and_store_isp(cls, visit_ids, ip):
+        if isinstance(visit_ids, int):
+            visit_ids = [visit_ids]
         try:
             isp = cls._lookup_isp(ip)
             if isp:
-                cls._store_isp(visit_id, isp)
+                cls._store_isp_batch(visit_ids, isp)
         except Exception:
             log_swallowed_error('la consulta del operador')
         finally:
@@ -553,11 +628,16 @@ class VisitLogMiddleware:
         """
         if not visitor_id:
             return
+        ua_hash = hashlib.sha1((user_agent or '').encode('utf-8', 'ignore')).hexdigest()[:12]
+        cache_key = f'visit-hints-backfilled:{visitor_id}:{ua_hash}'
+        if cache.get(cache_key):
+            return
         since = dj_timezone.now() - cls.HINTS_BACKFILL_WINDOW
         VisitLog.objects.filter(
             visitor_id=visitor_id, user_agent=user_agent,
             device_model='', os_version='', visited_at__gte=since,
         ).update(device_model=hints[0], os_version=hints[1])
+        cache.set(cache_key, True, int(cls.HINTS_BACKFILL_WINDOW.total_seconds()))
 
     @classmethod
     def _complete_previous_visit(cls, ip, path, user_agent, visitor_id, hints):

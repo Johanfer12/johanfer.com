@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/5.0/ref/settings/
 
 from pathlib import Path
 import os
+import sys
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -139,13 +140,36 @@ DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'database.db',
+        'OPTIONS': {
+            # IMMEDIATE evita fallos instantáneos "database is locked" cuando
+            # una transacción DEFERRED intenta escalar de lectura a escritura.
+            'timeout': 20,
+            'transaction_mode': 'IMMEDIATE',
+        },
         # Los PRAGMAs (WAL y compañía, para ahorrarle escrituras a la SD)
-        # se aplican por señal en Bookshelf/db_pragmas.py y NO aquí con
-        # OPTIONS['init_command']. Se hizo así cuando producción iba con
-        # Django 5.0, que no admite esa opción en SQLite; hoy va con la 5.2
-        # y valdría cualquiera de las dos, pero la señal ya está probada.
+        # se aplican por señal en Bookshelf/db_pragmas.py.
     }
 }
+
+# Caché en tmpfs (/dev/shm) en producción: cero escrituras en la SD, sobrevive
+# al reciclaje de Gunicorn (--max-requests 500) y se comparte con los timers.
+_TESTING = 'test' in sys.argv
+_CACHE_DIR = os.getenv('DJANGO_CACHE_DIR') or ('/dev/shm/johanfer_django_cache' if os.path.isdir('/dev/shm') else '')
+if not DEBUG and not _TESTING and _CACHE_DIR:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+            'LOCATION': _CACHE_DIR,
+            'OPTIONS': {'MAX_ENTRIES': 5000},
+        }
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'OPTIONS': {'MAX_ENTRIES': 5000},
+        }
+    }
 
 
 # Password validation

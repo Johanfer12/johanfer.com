@@ -103,9 +103,14 @@ class News(models.Model):
         ordering = ['-published_date']
         indexes = [
             models.Index(
-                fields=['is_deleted', 'is_filtered', 'is_ai_filtered', 'is_redundant', 'published_date', 'id'],
+                fields=[
+                    'is_deleted', 'is_filtered', 'is_ai_filtered',
+                    'is_redundant', 'is_ai_processed', 'is_saved',
+                    'published_date', 'id',
+                ],
                 name='news_visible_pub_id_idx'
             ),
+            models.Index(fields=['published_date'], name='news_published_date_idx'),
             models.Index(fields=['created_at', 'id'], name='news_created_id_idx'),
             models.Index(fields=['is_deleted', 'deleted_at', 'id'], name='news_deleted_at_idx'),
         ]

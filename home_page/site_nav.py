@@ -62,9 +62,12 @@ def _origin_section(request):
     """
     session_key = f'nav_origin:{request.path}'
     referer = urlparse(request.META.get('HTTP_REFERER', ''))
-    if referer.path and referer.path != request.path:
+    same_origin = not referer.netloc or referer.netloc == request.get_host()
+    if same_origin and referer.path and referer.path != request.path:
         tipo = parse_qs(referer.query).get('tipo', [None])[0]
-        request.session[session_key] = section_for(referer.path, tipo) or 'home'
+        target = section_for(referer.path, tipo) or 'home'
+        if request.session.get(session_key) != target:
+            request.session[session_key] = target
     origin = request.session.get(session_key)
     return origin if origin in _SECTION_BY_KEY else None
 

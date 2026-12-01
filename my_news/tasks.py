@@ -308,7 +308,9 @@ def purge_old_news(days: int = 15, mantenimiento: bool = False):
         if mantenimiento and connection.vendor == 'sqlite':
             try:
                 with connection.cursor() as cursor:
-                    cursor.execute('PRAGMA incremental_vacuum')
+                    # Acotado a 200 páginas por pasada para no retener el cerrojo
+                    # de escritura en la SD por encima de busy_timeout.
+                    cursor.execute('PRAGMA incremental_vacuum(200)')
                     # Avanza una página por paso: sin consumir el resultado,
                     # el módulo sqlite3 solo liberaría la primera.
                     cursor.fetchall()

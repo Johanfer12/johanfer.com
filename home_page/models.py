@@ -113,6 +113,12 @@ class VisitLog(models.Model):
         ordering = ['-visited_at']
         verbose_name = 'Visita'
         verbose_name_plural = 'Visitas'
+        indexes = [
+            models.Index(fields=['ip_address', 'visited_at'], name='visit_ip_at_idx'),
+            models.Index(fields=['visitor_id', 'visited_at'], name='visit_visitor_at_idx'),
+            models.Index(fields=['seen_at', 'bot_reason', 'country_code'], name='visit_seen_bot_cc_idx'),
+            models.Index(fields=['country_code'], name='visit_country_code_idx'),
+        ]
 
     def __str__(self):
         return f"{self.ip_address} - {self.path}"

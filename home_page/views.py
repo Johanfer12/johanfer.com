@@ -310,6 +310,7 @@ def _country_groups(visit_qs, mine):
         .annotate(
             total=Count('id'),
             mine_total=Count('id', filter=mine),
+            bot_total=Count('id', filter=~Q(bot_reason='')),
             last_visit=Max('visited_at'),
         )
     )
@@ -335,12 +336,14 @@ def _country_groups(visit_qs, mine):
                 'is_unknown': country_label == 'País desconocido',
                 'visit_count': 0,
                 'self_count': 0,
+                'bot_count': 0,
                 'last_visit': None,
             }
         if group['country'] in (iso2, 'País desconocido') and country_name:
             group['country'] = country_name
         group['visit_count'] += row['total']
         group['self_count'] += row['mine_total']
+        group['bot_count'] += row['bot_total']
         if row['last_visit'] and (
             group['last_visit'] is None or row['last_visit'] > group['last_visit']
         ):
@@ -426,12 +429,12 @@ def visits(request):
             # Sin recargar: el modal abierto se queda donde estaba.
             group_key = (request.POST.get('group') or '').strip()
             group_qs = _group_queryset(filtered_qs, group_key) if group_key else None
-            owner_ips, owner_visitor_ids = _owner_marks(request)
             payload = {
                 'deleted': deleted,
                 'total_visits': filtered_qs.count(),
             }
             if group_qs is not None:
+                owner_ips, owner_visitor_ids = _owner_marks(request)
                 mine = _mine_filter(owner_ips, owner_visitor_ids)
                 payload['group_count'] = group_qs.count()
                 payload['group_self_count'] = group_qs.filter(mine).count()
@@ -453,7 +456,7 @@ def visits(request):
     return render(request, 'visits.html', {
         'visit_groups': visit_groups,
         'total_visits': sum(group['visit_count'] for group in visit_groups),
-        'bot_count': filtered_qs.exclude(bot_reason='').count(),
+        'bot_count': sum(group['bot_count'] for group in visit_groups),
         'filters': filters,
         'rows_page_size': VISITS_ROWS_PAGE_SIZE,
     })
