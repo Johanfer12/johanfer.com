@@ -1,8 +1,68 @@
 """Comprobaciones HTTP que comparten las apps del sitio."""
+import ipaddress
+import socket
+from urllib.parse import urlparse
+
 from django.contrib.auth.decorators import user_passes_test
 
 # Todas las vistas privadas mandan al mismo login: el del feed de noticias.
 LOGIN_URL = '/noticias/login/'
+
+
+def is_http_url(url):
+    """Comprueba que la URL use esquema http o https y tenga host."""
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return False
+    return parsed.scheme in ('http', 'https') and bool(parsed.hostname)
+
+
+def _is_public_ip(ip):
+    if getattr(ip, 'ipv4_mapped', None) is not None:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+def is_safe_public_http_url(url, *, resolve_dns=True):
+    """Valida URL http(s) rechazando hosts locales e IPs privadas o de loopback."""
+    if not is_http_url(url):
+        return False
+    parsed = urlparse(url.strip())
+    hostname = (parsed.hostname or '').rstrip('.').lower()
+    if not hostname or hostname == 'localhost' or hostname.endswith(('.localhost', '.local')):
+        return False
+    try:
+        return _is_public_ip(ipaddress.ip_address(hostname))
+    except ValueError:
+        pass
+    if not resolve_dns:
+        return True
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if not _is_public_ip(ip):
+            return False
+    return True
 
 
 def is_ajax(request):
@@ -43,5 +103,7 @@ def tanda(request, items, total):
     else:
         pagina = max(_entero(request.GET.get('page'), 1), 1)
         inicio = (pagina - 1) * limite
+    if inicio >= total:
+        return [], False
     tarjetas = list(items[inicio:inicio + limite])
     return tarjetas, inicio + len(tarjetas) < total

@@ -69,7 +69,7 @@ class RedundancyPageTests(TestCase):
         html = self.rows(tab='redundant').json()['html']
 
         self.assertIn('La original', html)
-        self.assertIn('0.9100', html)
+        self.assertIn('0,9100', html)
 
     def test_redundant_without_any_reference_is_left_out(self):
         # Sin `similar_to` ni `similar_ref` no hay nada con lo que comparar, y
@@ -86,7 +86,7 @@ class RedundancyPageTests(TestCase):
 
         self.assertEqual(data['matched'], 1)
         self.assertIn('Titular del original purgado', data['html'])
-        self.assertIn('0.9500', data['html'])
+        self.assertIn('0,9500', data['html'])
 
     def test_rows_are_limited_to_the_requested_day(self):
         self.make_news(filtered_by=self.word, is_filtered=True)

@@ -3,8 +3,8 @@ noticias nuevas, borrar, deshacer y guardar.
 """
 import hashlib
 from datetime import timedelta
-from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.error import URLError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from django.contrib.auth.views import LoginView
 from django.core.cache import cache
@@ -16,7 +16,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.http import require_GET, require_POST
 from django.views.generic import ListView
 
-from Bookshelf.http_utils import superuser_required
+from Bookshelf.http_utils import is_safe_public_http_url, superuser_required
 
 from ..ingestion_status import feed_alert
 from ..models import News
@@ -308,6 +308,27 @@ def check_new_news(request):
         return _json_server_error(request)
 
 
+ALLOWED_IMAGE_PROXY_TYPES = frozenset({
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'image/avif',
+})
+
+
+class _SafeImageRedirectHandler(HTTPRedirectHandler):
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_safe_public_http_url(newurl):
+            raise URLError('Redirección a destino no permitido')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_IMAGE_PROXY_OPENER = build_opener(_SafeImageRedirectHandler())
+
+
 @require_GET
 @superuser_required
 def image_proxy(request):
@@ -315,17 +336,16 @@ def image_proxy(request):
     if not image_url:
         return JsonResponse({'status': 'error', 'message': 'Falta url'}, status=400)
 
-    parsed = urlparse(image_url)
-    if parsed.scheme not in ('http', 'https'):
+    if not is_safe_public_http_url(image_url):
         return JsonResponse({'status': 'error', 'message': 'URL no valida'}, status=400)
 
     try:
         req = Request(image_url, headers={
             'User-Agent': 'Mozilla/5.0 (compatible; johanfer-news-bot/1.0)'
         })
-        with urlopen(req, timeout=6) as resp:
+        with _IMAGE_PROXY_OPENER.open(req, timeout=6) as resp:
             content_type = resp.headers.get('Content-Type', '').split(';')[0].strip().lower()
-            if not content_type.startswith('image/'):
+            if content_type not in ALLOWED_IMAGE_PROXY_TYPES:
                 return JsonResponse({'status': 'error', 'message': 'El recurso no es imagen'}, status=415)
 
             data = resp.read(5 * 1024 * 1024 + 1)  # max 5MB
@@ -333,7 +353,9 @@ def image_proxy(request):
                 return JsonResponse({'status': 'error', 'message': 'Imagen demasiado grande'}, status=413)
 
             response = HttpResponse(data, content_type=content_type)
-            response['Cache-Control'] = 'public, max-age=3600'
+            response['Cache-Control'] = 'private, max-age=3600'
+            response['X-Content-Type-Options'] = 'nosniff'
+            response['Content-Security-Policy'] = "default-src 'none'"
             return response
     except Exception:
         return JsonResponse({'status': 'error', 'message': 'No se pudo obtener la imagen'}, status=502)

@@ -233,7 +233,7 @@ def watching(request):
         cards, watch_label, watch_noun = show_cards, 'series', 'serie'
     if query:
         needle = query.lower()
-        year = int(query) if query.isdigit() else None
+        year = int(query) if query.isascii() and query.isdigit() else None
         cards = [
             c for c in cards
             if needle in c['latest'].title.lower()

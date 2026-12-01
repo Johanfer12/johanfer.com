@@ -113,10 +113,21 @@
         }, []);
     };
 
+    const safeHttpUrl = (raw) => {
+        if (!raw) return null;
+        try {
+            const parsed = new URL(raw, window.location.origin);
+            return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+        } catch {
+            return null;
+        }
+    };
+
     const renderComments = (payload) => {
         title.textContent = payload.title || 'Comentarios';
-        sourceLink.href = payload.article_url || '#';
-        sourceLink.hidden = !payload.article_url;
+        const safeArticleUrl = safeHttpUrl(payload.article_url);
+        sourceLink.href = safeArticleUrl || '#';
+        sourceLink.hidden = !safeArticleUrl;
         list.replaceChildren();
 
         const comments = Array.isArray(payload.comments) ? payload.comments : [];

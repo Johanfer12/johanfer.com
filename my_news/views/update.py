@@ -84,6 +84,8 @@ def update_feed_status(request):
     since = parse_datetime(request.GET.get('since') or '')
     if since is None:
         return JsonResponse({'status': 'error', 'message': 'Falta el parámetro since.'}, status=400)
+    if timezone.is_naive(since):
+        since = timezone.make_aware(since, timezone.get_current_timezone())
 
     status = current_status()
     if status is not None and status.updated_at >= since:

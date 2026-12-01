@@ -86,7 +86,8 @@ AXES_FAILURE_LIMIT = 5
 AXES_COOLOFF_TIME = 1  # horas
 AXES_RESET_ON_SUCCESS = True
 AXES_LOCKOUT_PARAMETERS = ['ip_address', 'username']
-AXES_ONLY_ADMIN_SITE = True
+# Cubrir tanto /j_admin/login/ como /noticias/login/ (autentican al mismo superusuario).
+AXES_ONLY_ADMIN_SITE = False
 # Detrás de nginx, REMOTE_ADDR es siempre 127.0.0.1, y sin django-ipware axes
 # lo tomaba como la IP del visitante: todos los intentos contaban como una
 # sola IP, así que cinco fallos de cualquiera bloqueaban el admin para todos.
@@ -169,7 +170,7 @@ AUTH_PASSWORD_VALIDATORS = [
 # Internationalization
 # https://docs.djangoproject.com/en/5.0/topics/i18n/
 
-LANGUAGE_CODE = 'en-en'
+LANGUAGE_CODE = 'es-co'
 
 TIME_ZONE = 'America/Bogota'
 
@@ -187,10 +188,18 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 if not DEBUG:
     STORAGES = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+        },
         "staticfiles": {
             "BACKEND": "django.contrib.staticfiles.storage.ManifestStaticFilesStorage",
         },
     }
+
+    # Nginx reenvía X-Forwarded-Proto $scheme; sin esto request.is_secure()
+    # devuelve False y robots.txt / sitemap.xml salen con http://.
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    CSRF_TRUSTED_ORIGINS = ['https://johanfer.com', 'https://www.johanfer.com']
 
     # La cookie de sesion y la de CSRF solo viajan por HTTPS. Es seguro darlo por
     # hecho porque nginx redirige TODO el trafico del puerto 80 a HTTPS, tambien

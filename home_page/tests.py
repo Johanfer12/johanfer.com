@@ -1660,3 +1660,51 @@ class RetosTests(TestCase):
     def test_tema_desconocido_cae_en_clima(self):
         respuesta = self.client.get('/retos/', {'tema': 'nada'})
         self.assertContains(respuesta, 'id="retos-nino34"')
+
+
+class SecurityAndInputHardeningTests(TestCase):
+    def test_bookshelf_handles_huge_offset_and_special_numeric_queries(self):
+        for params in (
+            {'offset': '99999999999999999999'},
+            {'page': '99999999999999999999'},
+            {'q': '0'},
+            {'q': '20000'},
+            {'q': '²'},
+        ):
+            with self.subTest(params=params):
+                response = self.client.get('/bookshelf/', params)
+                self.assertEqual(response.status_code, 200)
+
+    def test_failed_news_login_is_also_tracked_by_axes(self):
+        from axes.models import AccessAttempt
+
+        self.client.post(
+            '/noticias/login/',
+            {'username': 'nadie', 'password': 'mal'},
+            REMOTE_ADDR='127.0.0.1',
+            HTTP_X_REAL_IP='203.0.113.88',
+        )
+
+        self.assertEqual(
+            list(AccessAttempt.objects.values_list('ip_address', flat=True)),
+            ['203.0.113.88'],
+        )
+
+    @override_settings(SECURE_PROXY_SSL_HEADER=('HTTP_X_FORWARDED_PROTO', 'https'))
+    def test_robots_and_sitemap_use_https_when_proxy_sets_forwarded_proto(self):
+        headers = {'HTTP_HOST': 'johanfer.com', 'HTTP_X_FORWARDED_PROTO': 'https'}
+        robots = self.client.get('/robots.txt', **headers).content.decode()
+        sitemap = self.client.get('/sitemap.xml', **headers).content.decode()
+        self.assertIn('https://johanfer.com/sitemap.xml', robots)
+        self.assertIn('https://johanfer.com/bookshelf/', sitemap)
+
+    def test_visits_handles_max_date_and_invalid_delete_ids(self):
+        user = get_user_model().objects.create_superuser('admin_v', 'a@a.com', 'pass')
+        self.client.force_login(user)
+
+        self.assertEqual(self.client.get('/visitas/', {'to': '9999-12-31'}).status_code, 200)
+        for bad_id in ('²', '99999999999999999999'):
+            with self.subTest(bad_id=bad_id):
+                resp = self.client.post('/visitas/', {'delete_one': bad_id})
+                self.assertIn(resp.status_code, (200, 302))
+

@@ -516,6 +516,11 @@ class WatchingViewTests(TestCase):
 
         self.assertEqual(response.context['active_tipo'], 'series')
 
+    def test_non_ascii_digit_query_does_not_crash(self):
+        response = self.client.get(reverse('watching:index'), {'q': '²'})
+
+        self.assertEqual(response.status_code, 200)
+
     def test_episodes_of_same_show_group_into_one_card(self):
         now = timezone.now()
         self._create_episode(500, 1, 1, now - timedelta(days=2))

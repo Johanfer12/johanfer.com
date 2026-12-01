@@ -1,5 +1,7 @@
 from django import forms
 
+from Bookshelf.http_utils import is_safe_public_http_url
+
 from .models import AIFilterInstruction, FeedSource, FilterWord
 
 
@@ -38,6 +40,8 @@ class FeedSourceForm(forms.ModelForm):
 
     def clean_url(self):
         url = self.cleaned_data["url"].strip()
+        if not is_safe_public_http_url(url, resolve_dns=False):
+            raise forms.ValidationError("Introduce una dirección pública http:// o https://.")
         duplicate = FeedSource.objects.filter(url__iexact=url).exclude(pk=self.instance.pk)
         if duplicate.exists():
             raise forms.ValidationError("Ya existe una fuente con esta dirección.")

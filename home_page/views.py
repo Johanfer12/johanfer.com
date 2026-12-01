@@ -101,8 +101,10 @@ def bookshelf(request):
     books = Book.objects.all().order_by(*BOOK_ORDERS[orden])
     if query:
         book_filter = Q(title__icontains=query) | Q(author__icontains=query)
-        if query.isdigit():
-            book_filter |= Q(date_read__year=int(query))
+        if query.isascii() and query.isdigit():
+            year = int(query)
+            if 1 <= year <= 9999:
+                book_filter |= Q(date_read__year=year)
         books = books.filter(book_filter)
 
     total_books = books.count()
@@ -245,7 +247,7 @@ def _apply_visits_filters(filters):
     date_to = _parse_visit_date(filters['to'])
     if date_from:
         visit_qs = visit_qs.filter(visited_at__gte=date_from)
-    if date_to:
+    if date_to and date_to.year < 9999:
         visit_qs = visit_qs.filter(visited_at__lt=date_to + timedelta(days=1))
 
     return visit_qs
@@ -368,20 +370,28 @@ visits_access_required = user_passes_test(
 )
 
 
+def _parse_positive_int64(value):
+    if not value or not value.isascii() or not value.isdigit():
+        return None
+    parsed = int(value)
+    return parsed if 1 <= parsed < 2**63 else None
+
+
 def _delete_visits(request, filtered_qs):
     """Aplica la acción de borrado del POST. Devuelve cuántas visitas se fueron."""
     delete_one = (request.POST.get('delete_one') or '').strip()
     action = (request.POST.get('action') or '').strip()
     deleted = 0
 
-    if delete_one.isdigit():
-        deleted, _ = filtered_qs.filter(id=int(delete_one)).delete()
+    delete_one_id = _parse_positive_int64(delete_one)
+    if delete_one_id is not None:
+        deleted, _ = filtered_qs.filter(id=delete_one_id).delete()
     elif action == 'delete_selected':
         selected_ids = [
-            visit_id
+            parsed_id
             for value in request.POST.getlist('selected_visits')
             for visit_id in value.split(',')
-            if visit_id.isdigit()
+            if (parsed_id := _parse_positive_int64(visit_id.strip())) is not None
         ]
         if selected_ids:
             deleted, _ = filtered_qs.filter(id__in=selected_ids).delete()

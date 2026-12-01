@@ -188,3 +188,104 @@ class FeedKeysetPaginationTests(TestCase):
         self.assertEqual(self.client.get(url).json()['news_id'], b.id)
         self.assertEqual(self.client.get(url, {'q': 'desc n01'}).json()['news_id'], a.id)
         self.assertEqual(self.client.get(url, {'q': 'nada'}).json()['status'], 'empty')
+
+
+class SecurityAndInputEdgeCaseTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_superuser('admin_sec', 's@s.com', 'pass')
+        self.client.force_login(self.user)
+        self.source = FeedSource.objects.create(name='Fuente', url='https://example.com/rss')
+
+    def test_image_proxy_blocks_private_and_non_http_urls(self):
+        url = reverse('my_news:image_proxy')
+        for bad_url in (
+            'http://127.0.0.1:6333/collections',
+            'http://localhost/secret.png',
+            'http://192.168.1.7/img.jpg',
+            'http://169.254.169.254/latest/meta-data/',
+            'http://[::1]:8080/a.png',
+            'ftp://example.com/a.png',
+            'javascript:alert(1)',
+        ):
+            with self.subTest(bad_url=bad_url):
+                response = self.client.get(url, {'url': bad_url})
+                self.assertEqual(response.status_code, 400)
+
+    def test_image_proxy_blocks_svg_and_sets_hardened_headers_for_raster(self):
+        from io import BytesIO
+        from unittest.mock import patch
+
+        class FakeResp(BytesIO):
+            def __init__(self, data, content_type):
+                super().__init__(data)
+                self.headers = {'Content-Type': content_type}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        proxy_url = reverse('my_news:image_proxy')
+        with patch('my_news.views.feed.is_safe_public_http_url', return_value=True):
+            with patch(
+                'my_news.views.feed._IMAGE_PROXY_OPENER.open',
+                return_value=FakeResp(b'<svg onload="alert(1)"/>', 'image/svg+xml'),
+            ):
+                svg_resp = self.client.get(proxy_url, {'url': 'https://cdn.example.org/x.svg'})
+                self.assertEqual(svg_resp.status_code, 415)
+
+            with patch(
+                'my_news.views.feed._IMAGE_PROXY_OPENER.open',
+                return_value=FakeResp(b'RIFFxxxxWEBP', 'image/webp'),
+            ):
+                ok_resp = self.client.get(proxy_url, {'url': 'https://cdn.example.org/x.webp'})
+                self.assertEqual(ok_resp.status_code, 200)
+                self.assertEqual(ok_resp['Cache-Control'], 'private, max-age=3600')
+                self.assertEqual(ok_resp['X-Content-Type-Options'], 'nosniff')
+                self.assertEqual(ok_resp['Content-Security-Policy'], "default-src 'none'")
+
+    def test_update_feed_status_accepts_naive_since(self):
+        response = self.client.get(
+            reverse('my_news:update_feed_status'),
+            {'since': '2026-12-01T12:00:00'},
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_feed_source_form_rejects_local_or_non_http_urls(self):
+        from .forms import FeedSourceForm
+
+        for bad_url in ('http://127.0.0.1/feed.xml', 'http://localhost/feed.xml', 'ftp://example.com/feed.xml'):
+            with self.subTest(bad_url=bad_url):
+                form = FeedSourceForm(data={
+                    'name': 'Mala',
+                    'url': bad_url,
+                    'active': True,
+                    'similarity_threshold': 0.85,
+                })
+                self.assertFalse(form.is_valid())
+                self.assertIn('url', form.errors)
+
+    def test_guardar_noticia_rejects_javascript_link_and_strips_bad_image_url(self):
+        from types import SimpleNamespace
+        from .services import FeedService
+
+        bad_item = {
+            'guid': 'guid-js-link',
+            'entry': SimpleNamespace(title='XSS', link='javascript:alert(1)'),
+            'published': timezone.now(),
+            'source': self.source,
+        }
+        self.assertIsNone(FeedService._guardar_noticia(bad_item, 'visible', description='x'))
+
+        ok_item = {
+            'guid': 'guid-js-img',
+            'entry': SimpleNamespace(title='OK', link='https://example.com/noticia'),
+            'published': timezone.now(),
+            'source': self.source,
+        }
+        saved = FeedService._guardar_noticia(
+            ok_item, 'visible', description='x', image_url='javascript:alert(1)',
+        )
+        self.assertIsNotNone(saved)
+        self.assertIsNone(saved.image_url)

@@ -24,6 +24,7 @@ import html
 import logging
 from django.conf import settings
 from Bookshelf.html_sanitizer import sanitize_html
+from Bookshelf.http_utils import is_http_url
 from .ingestion_status import report_ok, report_paused
 from .ai_providers import (
     AIProviderError,
@@ -1041,11 +1042,23 @@ class FeedService:
         """
         entry = item['entry']
         title = campos.pop('title', entry.title)
+        link = (getattr(entry, 'link', '') or '').strip()
+        if not is_http_url(link):
+            logger.warning(
+                "Enlace rechazado al guardar noticia %s. GUID=%s link=%s",
+                tipo,
+                str(item['guid'])[:100],
+                link[:100],
+            )
+            return None
+        image_url = campos.get('image_url')
+        if image_url and not is_http_url(image_url):
+            campos['image_url'] = None
         try:
             return News.objects.create(
                 guid=item['guid'],
                 title=title,
-                link=entry.link,
+                link=link,
                 published_date=item['published'],
                 source=item['source'],
                 **campos,
