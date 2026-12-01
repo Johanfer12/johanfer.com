@@ -289,3 +289,65 @@ class SecurityAndInputEdgeCaseTests(TestCase):
         )
         self.assertIsNotNone(saved)
         self.assertIsNone(saved.image_url)
+
+    def test_rate_limiter_parses_hours_millis_and_ignores_daily_rpd_as_rpm(self):
+        from .ai_providers import AIRateLimiter, _segundos_de_retry
+
+        limiter = AIRateLimiter()
+        self.assertAlmostEqual(limiter.parse_reset_seconds('12h30m15s'), 12 * 3600 + 30 * 60 + 15)
+        self.assertAlmostEqual(limiter.parse_reset_seconds('500ms'), 0.5)
+        self.assertIsNone(limiter.parse_reset_seconds('   '))
+        self.assertEqual(_segundos_de_retry('Please try again in 12h10m46.27s'), 12 * 3600 + 10 * 60 + 47)
+        self.assertEqual(_segundos_de_retry('Please try again in 500ms'), 1)
+
+        limiter.update_from_headers({
+            'x-ratelimit-limit-requests': '1000',
+            'x-ratelimit-reset-requests': '12h0m0s',
+        })
+        self.assertIsNone(limiter.limit_requests)
+
+    def test_get_page_out_of_range_returns_empty_instead_of_page_one(self):
+        make_news(self.source, 'unica')
+        response = self.client.get(reverse('my_news:get_page'), {'page': 99})
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['cards'], [])
+        self.assertIsNone(data['next_cursor'])
+
+    def test_interpretar_respuesta_rejects_unrelated_json_object(self):
+        from types import SimpleNamespace
+        from .services import FeedService
+
+        result = FeedService._interpretar_respuesta(
+            '{"error": "unexpected"}',
+            'Texto base de prueba',
+            SimpleNamespace(nombre='falso'),
+        )
+        self.assertIsNone(result)
+
+    def test_sanitize_html_drops_script_style_body_and_adds_link_rel(self):
+        from Bookshelf.html_sanitizer import sanitize_html
+
+        cleaned = sanitize_html(
+            '<style>.x{color:red}</style><script>alert(1)</script><p>Hola <a href="https://example.com">link</a></p>'
+        )
+        self.assertNotIn('color:red', cleaned)
+        self.assertNotIn('alert(1)', cleaned)
+        self.assertIn('rel="noopener noreferrer nofollow"', cleaned)
+
+    def test_anonymous_comments_blocked_for_articles_outside_latest_public_day(self):
+        old_article = News.objects.create(
+            guid='guid-old-comment',
+            title='Vieja',
+            description='desc',
+            link='https://www.xataka.com/vieja',
+            published_date=timezone.now() - timedelta(days=5),
+            source=self.source,
+            is_ai_processed=True,
+        )
+        News.objects.filter(pk=old_article.pk).update(created_at=timezone.now() - timedelta(days=5))
+        make_news(self.source, 'hoy', minutes_ago=5)
+
+        self.client.logout()
+        resp = self.client.get(reverse('my_news:news_comments', args=[old_article.pk]))
+        self.assertEqual(resp.status_code, 404)

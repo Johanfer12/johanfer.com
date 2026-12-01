@@ -2,6 +2,7 @@ import logging
 import time
 
 import requests
+from django.utils import timezone
 
 from .utils import refresh_watching_from_simkl
 
@@ -25,11 +26,11 @@ def update_watching_cron():
     attempts = len(NETWORK_RETRY_DELAYS) + 1
     for attempt in range(attempts):
         try:
-            # Pull completo (full=True): ignora el gate de /sync/activities y pide toda
-            # la biblioteca. Es la única forma de detectar lo borrado del otro lado y de
-            # captar entradas con fechas viejas, igual que hacía el crawl completo con
-            # Trakt. Con una corrida diaria el coste es despreciable.
-            created = refresh_watching_from_simkl(full=True)
+            # Incremental de lunes a sábado (gateado por /sync/activities, como
+            # pide Simkl) y reconciliación completa los domingos para detectar
+            # borrados remotos sin pedir /sync/all-items a ciegas cada noche.
+            full_reconcile = timezone.localdate().weekday() == 6
+            created = refresh_watching_from_simkl(full=full_reconcile)
         except (requests.ConnectionError, requests.Timeout) as exc:
             if attempt == attempts - 1:
                 logger.error(

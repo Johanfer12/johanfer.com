@@ -20,7 +20,8 @@ import requests
 from bs4 import BeautifulSoup
 
 
-REQUEST_TIMEOUT = 12
+REQUEST_TIMEOUT = (4, 8)
+MAX_RESPONSE_BYTES = 3 * 1024 * 1024
 MAX_COMMENTS = 100
 REQUEST_HEADERS = {
     "User-Agent": (
@@ -359,6 +360,9 @@ def _request_html(
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
 ) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise CommentExtractionError("URL de comentarios no válida.")
     try:
         response = requests.get(
             url,
@@ -367,6 +371,9 @@ def _request_html(
             timeout=REQUEST_TIMEOUT,
         )
         response.raise_for_status()
+        raw = getattr(response, "content", None)
+        if isinstance(raw, (bytes, bytearray)) and len(raw) > MAX_RESPONSE_BYTES:
+            raise CommentExtractionError("La página de comentarios es demasiado grande.")
         return response.text
     except requests.RequestException as exc:
         raise CommentExtractionError("No se pudo consultar la página de comentarios.") from exc
@@ -386,7 +393,10 @@ class CommentExtractor(ABC):
     domains: tuple[str, ...] = ()
 
     def supports(self, url: str) -> bool:
-        host = _hostname(url)
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        host = (parsed.hostname or "").lower().rstrip(".")
         return bool(host) and any(_host_matches(host, domain) for domain in self.domains)
 
     @abstractmethod

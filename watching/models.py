@@ -1,3 +1,5 @@
+import re
+
 from django.db import models
 
 
@@ -89,7 +91,10 @@ class WatchedItem(models.Model):
         Simkl cambia la carátula sale otro fichero, y no hay caché de /media/ que purgar."""
         if not self.part_poster:
             return ''
-        return f"show_{self.tmdb_id}_{self.part_poster.replace('/', '')}.webp"
+        safe = re.sub(r'[^A-Za-z0-9_-]', '', self.part_poster)
+        if not safe:
+            return ''
+        return f"show_{self.tmdb_id}_{safe}.webp"
 
     @property
     def simkl_url(self):

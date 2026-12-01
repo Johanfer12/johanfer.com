@@ -5,11 +5,12 @@ from datetime import datetime, timezone
 import requests
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Count
 
 from home_page.utils import download_as_webp
 
 from . import simkl
-from .anime_mapping import SERIES_ANIME_MAPPINGS, resolve_series_anime
+from .anime_mapping import SERIES_ANIME_MAPPINGS, UnresolvedEpisode, resolve_series_anime
 from .models import SimklSyncState, WatchedItem
 
 logger = logging.getLogger(__name__)
@@ -225,12 +226,16 @@ def simkl_poster_url(poster_path):
 
 
 def download_poster(poster_url, file_name, force=False):
+    safe_name = os.path.basename(file_name or '')
+    if not safe_name or safe_name != file_name:
+        logger.warning("Nombre de póster rechazado: %r", file_name)
+        return
     folder = os.path.join(settings.MEDIA_ROOT, 'Posters')
     os.makedirs(folder, exist_ok=True)
-    file_path = os.path.join(folder, file_name)
+    file_path = os.path.join(folder, safe_name)
     if os.path.exists(file_path) and not force:
         return
-    download_as_webp(poster_url, file_path, error_label=f"póster {file_name}")
+    download_as_webp(poster_url, file_path, error_label=f"póster {safe_name}")
 
 
 # --- Sincronización con Simkl --------------------------------------------------
@@ -327,6 +332,12 @@ def _detail_url(media_type, ids, is_anime=False):
     return f"https://simkl.com/{kind}/{simkl_id}/{slug}/" if slug else f"https://simkl.com/{kind}/{simkl_id}/"
 
 
+def _series_anime_mappings():
+    mappings = dict(SERIES_ANIME_MAPPINGS)
+    mappings.update(getattr(settings, 'WATCHING_SERIES_ANIME_MAPPINGS', {}))
+    return mappings
+
+
 def _work_rows(item, media_type, episode_index):
     """Expande un ítem de Simkl a los eventos que le corresponden en el modelo.
 
@@ -355,11 +366,14 @@ def _work_rows(item, media_type, episode_index):
             placement = episode_index.get((listed_season, listed_episode)) or {}
             # La equivalencia explícita del evento manda sobre su categoría y catálogo.
             placement = dict(placement, **(episode.get('tvdb') or {}))
-            mappings = dict(SERIES_ANIME_MAPPINGS)
-            mappings.update(getattr(settings, 'WATCHING_SERIES_ANIME_MAPPINGS', {}))
+            mappings = _series_anime_mappings()
             if not episode.get('tvdb') and (ids.get('imdb'), listed_season) in mappings:
-                target = resolve_series_anime(ids['imdb'], listed_season, listed_episode, catalog)
-                placement = {'season': target.season, 'episode': target.episode}
+                try:
+                    target = resolve_series_anime(ids['imdb'], listed_season, listed_episode, catalog)
+                    placement = {'season': target.season, 'episode': target.episode}
+                except UnresolvedEpisode as exc:
+                    logger.warning("Episodio sin resolver en mapeo de anime (%s): se omite.", exc)
+                    continue
             rows.append((
                 placement.get('season') or listed_season,
                 placement.get('episode') or listed_episode,
@@ -402,10 +416,15 @@ def _prepare_sync_items(payload):
     skipped = 0
     tmdb_cache = {}
     episode_cache = {}
-    movie_tmdb_ids = set(WatchedItem.objects.filter(media_type='movie').values_list('tmdb_id', flat=True))
+    existing_keys = set(WatchedItem.objects.values_list('dedup_key', flat=True))
+    movies_by_tmdb = {}
+    for tid, imdb, mtitle in WatchedItem.objects.filter(media_type='movie').values_list('tmdb_id', 'imdb_id', 'title'):
+        if tid:
+            movies_by_tmdb[tid] = (imdb or '', (mtitle or '').strip().casefold())
     stable_ids = {}
     for sid, tid in WatchedItem.objects.filter(media_type='episode', simkl_id__isnull=False).values_list('simkl_id', 'tmdb_id'):
         stable_ids.setdefault(sid, set()).add(tid)
+    anime_mappings = _series_anime_mappings()
 
     for group_key, media_type, is_anime in SIMKL_GROUPS:
         for item in payload.get(group_key) or []:
@@ -422,7 +441,7 @@ def _prepare_sync_items(payload):
             tmdb_id = (SIMKL_WORK_OVERRIDES.get(ids.get('simkl')) if media_type == 'episode' else None)
             if media_type == 'episode':
                 translated_ids = {SIMKL_WORK_OVERRIDES[m['simkl_id']]
-                                  for (identifier, season), m in SERIES_ANIME_MAPPINGS.items()
+                                  for (identifier, season), m in anime_mappings.items()
                                   if identifier == ids.get('imdb') and m['simkl_id'] in SIMKL_WORK_OVERRIDES
                                   and any(s.get('number') == season for s in item.get('seasons') or [])}
                 if len(translated_ids) == 1:
@@ -431,11 +450,21 @@ def _prepare_sync_items(payload):
             tmdb_id = tmdb_id or _resolve_tmdb_id(ids, item_is_anime)
             if not tmdb_id:
                 tmdb_id, _ = fetch_tmdb_id_by_imdb(ids.get('imdb'), expected_type=tmdb_type)
-            if tmdb_id and media_type == 'episode' and tmdb_id in movie_tmdb_ids:
-                # Es una película que Simkl cataloga como serie de un episodio. Si se
-                # dejara pasar, se duplicaría la obra y además se pediría a TMDB el id
-                # de película por la ruta /tv/, que devuelve otra obra distinta.
-                continue
+            if tmdb_id and media_type == 'episode' and tmdb_id in movies_by_tmdb:
+                # Es una película que Simkl cataloga como serie de un episodio.
+                # Los espacios de IDs de película y serie en TMDB son distintos:
+                # solo descartar si coincide realmente con la película (mismo imdb
+                # o serie de <=1 episodio con el mismo título).
+                movie_imdb, movie_title = movies_by_tmdb[tmdb_id]
+                item_imdb = (ids.get('imdb') or '').strip()
+                item_title = (media.get('title') or '').strip().casefold()
+                same_imdb = bool(item_imdb and movie_imdb and item_imdb == movie_imdb)
+                single_ep_same_title = (
+                    (item.get('total_episodes_count') or 0) <= 1
+                    and bool(item_title and movie_title and item_title == movie_title)
+                )
+                if same_imdb or single_ep_same_title:
+                    continue
             if not tmdb_id:
                 logger.warning(
                     "Sin id de TMDB para %r (simkl=%s, imdb=%s): se omite.",
@@ -451,8 +480,15 @@ def _prepare_sync_items(payload):
             rows = _work_rows(item, media_type, episode_index)
             if ids.get('simkl') in SIMKL_MISMATCHED_ENTRIES:
                 rows = [(season, episode, watched_at, '') for season, episode, watched_at, _ in rows]
-            metadata = (_get_tmdb_metadata(tmdb_cache, tmdb_type, tmdb_id,
-                        (media.get('title') or '').strip()) if rows else {})
+            has_new_rows = any(
+                WatchedItem.build_dedup_key(media_type, tmdb_id, season, episode) not in existing_keys
+                for season, episode, _, _ in rows
+            )
+            needs_available = media_type == 'episode' and not item.get('total_episodes_count')
+            metadata = (
+                _get_tmdb_metadata(tmdb_cache, tmdb_type, tmdb_id, (media.get('title') or '').strip())
+                if rows and (has_new_rows or needs_available) else {}
+            )
             prepared.append((group_key, media_type, item_is_anime, item, media, ids,
                              tmdb_id, episode_index, rows, metadata))
     return prepared, skipped
@@ -474,14 +510,15 @@ def _apply_sync_items(prepared, skipped, state, stamp, full, date_from):
     # título del evento más reciente, un episodio nuevo le cambiaría el nombre a la serie.
     # Lo mismo con el año de estreno, que alimenta el gráfico de décadas.
     known_works = {
-        tmdb_id: (title, year)
-        for tmdb_id, title, year in WatchedItem.objects.exclude(tmdb_id__isnull=True)
+        (mtype, tmdb_id): (title, year)
+        for mtype, tmdb_id, title, year in WatchedItem.objects.exclude(tmdb_id__isnull=True)
         .order_by('watched_at')
-        .values_list('tmdb_id', 'title', 'year')
+        .values_list('media_type', 'tmdb_id', 'title', 'year')
     }
     created = 0
     updated = 0
     seen_keys = set()
+    queued_posters = set()
     touched_works = {}  # (media_type, tmdb_id) -> datos de la obra en Simkl
     pending_works = set()  # tmdb_id de las obras a las que les queda algo por ver
     entry_pending = {} if date_from is None else dict(state.entry_pending)
@@ -520,7 +557,7 @@ def _apply_sync_items(prepared, skipped, state, stamp, full, date_from):
             work['watched_episodes_count'] = sum(e[0] for e in work['entries'].values())
             work['available_episodes'] = sum(e[1] for e in work['entries'].values())
 
-        known_title, known_year = known_works.get(tmdb_id, (None, None))
+        known_title, known_year = known_works.get((media_type, tmdb_id), (None, None))
         # El arco solo tiene sentido en anime: una serie normal es una sola ficha en
         # Simkl, y su carátula de Simkl no debe reemplazar a la de TMDB.
         part = ((media.get('title') or '').strip(), media.get('poster') or '') if item_is_anime and not mismatched else ('', '')
@@ -547,7 +584,7 @@ def _apply_sync_items(prepared, skipped, state, stamp, full, date_from):
                     fields += ['part_title', 'part_poster']
                 if fields:
                     known.save(update_fields=fields)
-                _queue_part_poster(known)
+                _queue_part_poster(known, queued_posters)
                 continue
 
             watched = WatchedItem.objects.create(
@@ -573,9 +610,14 @@ def _apply_sync_items(prepared, skipped, state, stamp, full, date_from):
             created += 1
 
             poster_path = os.path.join(settings.MEDIA_ROOT, 'Posters', watched.poster_name)
-            if not os.path.exists(poster_path) and metadata.get('poster_url'):
+            if (
+                watched.poster_name not in queued_posters
+                and not os.path.exists(poster_path)
+                and metadata.get('poster_url')
+            ):
+                queued_posters.add(watched.poster_name)
                 transaction.on_commit(lambda url=metadata['poster_url'], name=watched.poster_name: download_poster(url, name))
-            _queue_part_poster(watched)
+            _queue_part_poster(watched, queued_posters)
 
     _update_work_aggregates(touched_works)
     deleted = _reconcile(seen_keys) if full and not skipped else 0
@@ -598,12 +640,17 @@ def _apply_sync_items(prepared, skipped, state, stamp, full, date_from):
     return created
 
 
-def _queue_part_poster(row):
+def _queue_part_poster(row, queued_posters=None):
     """Baja la carátula del arco al confirmar la transacción, si aún no está en disco."""
     name = row.part_poster_name
-    if not name or os.path.exists(os.path.join(settings.MEDIA_ROOT, 'Posters', name)):
+    if not name or (queued_posters is not None and name in queued_posters):
         return
-    transaction.on_commit(lambda: download_poster(simkl_poster_url(row.part_poster), name))
+    if os.path.exists(os.path.join(settings.MEDIA_ROOT, 'Posters', name)):
+        return
+    if queued_posters is not None:
+        queued_posters.add(name)
+    poster_url = simkl_poster_url(row.part_poster)
+    transaction.on_commit(lambda url=poster_url, fname=name: download_poster(url, fname))
 
 
 def _available_episodes(item, metadata):
@@ -618,12 +665,23 @@ def _update_work_aggregates(touched_works):
     arrancó vacío, así que su `watched_episodes_count` de una serie vieja solo
     refleja lo nuevo.
     """
+    episode_tmdbs = [tmdb_id for media_type, tmdb_id in touched_works if media_type == 'episode']
+    local_counts = (
+        dict(
+            WatchedItem.objects
+            .filter(media_type='episode', tmdb_id__in=episode_tmdbs)
+            .values('tmdb_id')
+            .annotate(total=Count('id'))
+            .values_list('tmdb_id', 'total')
+        )
+        if episode_tmdbs else {}
+    )
     for (media_type, tmdb_id), data in touched_works.items():
         rows = WatchedItem.objects.filter(media_type=media_type, tmdb_id=tmdb_id)
         updates = {}
 
         if media_type == 'episode':
-            local_count = rows.count()
+            local_count = local_counts.get(tmdb_id, 0)
             updates['total_episodes'] = max(local_count, data['watched_episodes_count'])
             if data['available_episodes']:
                 updates['available_episodes'] = data['available_episodes']

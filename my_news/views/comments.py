@@ -14,6 +14,7 @@ from ..comment_extractors import (
 )
 from ..models import News
 from .common import _public_news_filter
+from .feed import _latest_public_day_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,19 @@ COMMENTS_CACHE_TTL = 600
 def news_comments(request, pk):
     queryset = News.objects.select_related('source')
     if not (request.user.is_authenticated and request.user.is_superuser):
-        queryset = queryset.filter(_public_news_filter())
+        # Anónimos solo pueden pedir comentarios de la jornada pública visible
+        # (evita disparar scraping síncrono contra 15 días de histórico).
+        _, day_start, day_end = _latest_public_day_bounds()
+        if day_start is None:
+            return JsonResponse(
+                {'status': 'error', 'message': 'Noticia no disponible.'},
+                status=404,
+            )
+        queryset = queryset.filter(
+            _public_news_filter(),
+            created_at__gte=day_start,
+            created_at__lt=day_end,
+        )
 
     article = get_object_or_404(queryset, pk=pk)
     if not supports_comment_extraction(article.link):

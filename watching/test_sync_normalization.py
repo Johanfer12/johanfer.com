@@ -232,3 +232,44 @@ class WatchingCronRetryTests(SimpleTestCase):
         update_watching_cron()
         self.assertEqual(refresh.call_count, 1)
         sleep.assert_not_called()
+
+
+class TmdbNamespaceAndPosterSafetyTests(TestCase):
+    def test_show_with_same_tmdb_id_as_unrelated_movie_is_not_dropped_or_renamed(self):
+        WatchedItem.objects.create(
+            dedup_key='movie:500',
+            source='trakt',
+            media_type='movie',
+            title='Reservoir Dogs',
+            year=1992,
+            watched_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            tmdb_id=500,
+            imdb_id='tt0105236',
+        )
+        payload = {
+            'shows': [{
+                'show': {
+                    'title': 'Otra Serie Real',
+                    'year': 2024,
+                    'ids': {'simkl': 99999, 'tmdb': '500', 'imdb': 'tt9999999'},
+                },
+                'total_episodes_count': 10,
+                'watched_episodes_count': 1,
+                'seasons': [{'number': 1, 'episodes': [{'number': 1, 'watched_at': '2026-09-12T10:00:00Z'}]}],
+            }]
+        }
+        with patch('watching.utils.simkl.fetch_activities', return_value={'all': '2026-09-13T00:00:00Z'}), \
+             patch('watching.utils.simkl.fetch_all_items', return_value=payload), \
+             patch('watching.utils.simkl.fetch_detail', return_value={}), \
+             patch('watching.utils.simkl.fetch_episodes', return_value=[]), \
+             patch('watching.utils._get_tmdb_metadata', return_value={}):
+            created = refresh_watching_from_simkl(full=True)
+
+        self.assertEqual(created, 1)
+        ep = WatchedItem.objects.get(dedup_key='show:500:s01e01')
+        self.assertEqual(ep.title, 'Otra Serie Real')
+        self.assertEqual(ep.year, 2024)
+
+    def test_part_poster_name_strips_traversal_characters(self):
+        row = WatchedItem(tmdb_id=42, part_poster='../../etc\\passwd')
+        self.assertEqual(row.part_poster_name, 'show_42_etcpasswd.webp')

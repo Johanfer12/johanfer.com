@@ -4,8 +4,15 @@ Lista blanca de etiquetas de formato inofensivas; todo lo demás (scripts,
 event handlers, iframes, estilos) se elimina antes de renderizar o guardar.
 """
 from functools import lru_cache
+import re
 
 import bleach
+
+_STRIP_CONTENT_TAGS_RE = re.compile(
+    r'<(script|style)\b[^>]*>.*?</\1\s*>',
+    re.IGNORECASE | re.DOTALL,
+)
+_ANCHOR_TAG_RE = re.compile(r'<a(\s|>)')
 
 ALLOWED_TAGS = {
     'a', 'b', 'strong', 'i', 'em', 'u', 's',
@@ -36,7 +43,10 @@ def _clean_cached(text):
 
 
 def _clean(text):
-    return bleach.clean(
+    # bleach con strip=True elimina <script>/<style> pero conserva su texto
+    # interior; retiramos ambos bloques completos antes de sanear.
+    text = _STRIP_CONTENT_TAGS_RE.sub('', text)
+    cleaned = bleach.clean(
         text,
         tags=ALLOWED_TAGS,
         attributes=ALLOWED_ATTRIBUTES,
@@ -44,6 +54,9 @@ def _clean(text):
         strip=True,
         strip_comments=True,
     )
+    if '<a' in cleaned:
+        cleaned = _ANCHOR_TAG_RE.sub(r'<a rel="noopener noreferrer nofollow"\1', cleaned)
+    return cleaned
 
 
 def sanitize_html(value):

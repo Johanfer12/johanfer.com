@@ -12,6 +12,7 @@ escribe la descarga (`download_as_webp`) y lo rellena para lo ya descargado
 import json
 import logging
 import os
+import tempfile
 
 from django.conf import settings
 from PIL import Image
@@ -43,11 +44,12 @@ def _index_path(folder):
 def load_index(folder):
     path = _index_path(folder)
     try:
-        mtime = os.path.getmtime(path)
+        st = os.stat(path)
+        stamp = (st.st_mtime_ns, st.st_size)
     except OSError:
         return {}
     cached = _cache.get(folder)
-    if cached and cached[0] == mtime:
+    if cached and cached[0] == stamp:
         return cached[1]
     try:
         with open(path, encoding='utf-8') as fh:
@@ -55,17 +57,29 @@ def load_index(folder):
     except (OSError, ValueError):
         logger.warning("Índice de colores ilegible: %s", path, exc_info=True)
         data = {}
-    _cache[folder] = (mtime, data)
+    _cache[folder] = (stamp, data)
     return data
 
 
 def save_index(folder, data):
-    """Escribe el índice entero de una vez (temporal + rename: nunca a medias)."""
+    """Escribe el índice entero de una vez (temporal único + rename: nunca a medias)."""
+    os.makedirs(folder, exist_ok=True)
     path = _index_path(folder)
-    temp = f'{path}.tmp'
-    with open(temp, 'w', encoding='utf-8') as fh:
-        json.dump(data, fh, separators=(',', ':'), sort_keys=True)
-    os.replace(temp, path)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='w', encoding='utf-8', dir=folder, prefix='.colors.', suffix='.tmp', delete=False,
+        ) as fh:
+            temp = fh.name
+            json.dump(data, fh, separators=(',', ':'), sort_keys=True)
+        os.replace(temp, path)
+        temp = None
+    finally:
+        if temp and os.path.exists(temp):
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
     _cache.pop(folder, None)
 
 

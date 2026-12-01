@@ -169,18 +169,27 @@ class AIRateLimiter:
         if not value:
             return None
         text = str(value).strip().lower()
+        if not text:
+            return None
         try:
+            if text.endswith('ms'):
+                return max(0.0, float(text[:-2]) / 1000.0)
             return max(0.0, float(text.rstrip('s')))
         except ValueError:
             pass
 
-        match = re.fullmatch(r'(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?', text)
-        if not match:
+        match = re.fullmatch(
+            r'(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?',
+            text,
+        )
+        if not match or not any(match.groups()):
             return None
 
-        minutes = float(match.group(1) or 0)
-        seconds = float(match.group(2) or 0)
-        return max(0.0, minutes * 60 + seconds)
+        hours = float(match.group(1) or 0)
+        minutes = float(match.group(2) or 0)
+        seconds = float(match.group(3) or 0)
+        millis = float(match.group(4) or 0)
+        return max(0.0, hours * 3600 + minutes * 60 + seconds + millis / 1000.0)
 
     def _read_header(self, headers, name):
         if not headers:
@@ -263,10 +272,20 @@ class AIRateLimiter:
             self._read_number(headers, 'x-ratelimit-limit-tokens-minute')
             or self._read_number(headers, 'x-ratelimit-limit-tokens')
         )
-        self.limit_requests = (
-            self._read_number(headers, 'x-ratelimit-limit-requests-minute')
-            or self._read_number(headers, 'x-ratelimit-limit-requests')
-        )
+        minute_req_limit = self._read_number(headers, 'x-ratelimit-limit-requests-minute')
+        if minute_req_limit is not None:
+            self.limit_requests = minute_req_limit
+        else:
+            fallback_req = self._read_number(headers, 'x-ratelimit-limit-requests')
+            fallback_reset = self.parse_reset_seconds(
+                self._read_header(headers, 'x-ratelimit-reset-requests')
+            )
+            # En Groq `x-ratelimit-limit-requests` sin sufijo es la cuota diaria
+            # (RPD): ignorarlo como RPM cuando su ventana de reset supera 60 s.
+            if fallback_req is not None and (fallback_reset is None or fallback_reset <= 60):
+                self.limit_requests = fallback_req
+            else:
+                self.limit_requests = None
 
     def _sleep_or_defer(self, wait_time, reason):
         if wait_time is None:
@@ -441,7 +460,11 @@ class GeminiProvider(BaseProvider):
             # El import va aqui dentro y no arriba: google.genai cuesta 8,7 s y
             # 113 MB de RSS en la Pi, y el proceso web no lo necesita.
             from google import genai
-            cls._CLIENTE = genai.Client(api_key=clave)
+            from google.genai import types
+            cls._CLIENTE = genai.Client(
+                api_key=clave,
+                http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_S * 1000),
+            )
         return cls._CLIENTE
 
     def complete(self, prompt, traducir_titulo=False):
@@ -684,13 +707,15 @@ def _traducir_error_groq(respuesta, limiter):
 def _segundos_de_retry(texto):
     """Lee la espera del mensaje de error del proveedor.
 
-    Groq la escribe compuesta ('try again in 10m46.27s'), asi que el parseo lo
-    hace el limitador, que ya sabe de ese formato.
+    Groq la escribe compuesta ('try again in 12h10m46.27s' o '500ms'), asi que
+    el parseo lo hace el limitador, que ya sabe de ese formato.
     """
     match = re.search(
-        r'try again in ((?:[0-9.]+m)?[0-9.]+m?s?)', texto or '', re.IGNORECASE
+        r'try again in ((?:[0-9.]+h)?(?:[0-9.]+m(?!s))?(?:[0-9.]+s)?(?:[0-9.]+ms)?|[0-9.]+)',
+        texto or '',
+        re.IGNORECASE,
     )
-    if not match:
+    if not match or not match.group(1):
         return None
     segundos = AIRateLimiter().parse_reset_seconds(match.group(1))
     return max(1, int(segundos) + 1) if segundos is not None else None

@@ -1742,3 +1742,18 @@ class SecurityAndInputHardeningTests(TestCase):
         )
         self.assertIsNone(response.context['site_nav']['back'])
 
+    def test_find_existing_book_does_not_collide_on_prefix_id(self):
+        from .utils import find_existing_book
+
+        Book.objects.create(
+            title='Libro largo',
+            author='Autor',
+            cover_link='',
+            my_rating=4,
+            public_rating='4.2',
+            date_read=date(2026, 1, 1),
+            book_link='/book/show/12345.Libro-Largo',
+            goodreads_id='12345',
+        )
+        self.assertIsNone(find_existing_book('1234', '/book/show/1234.Otro'))
+

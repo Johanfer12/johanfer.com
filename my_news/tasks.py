@@ -218,7 +218,9 @@ def update_news_cron():
     """
     lock_path = update_lock_path()
     try:
-        with portalocker.Lock(lock_path, timeout=0):
+        # timeout=1 evita que una sonda instantánea de news_update_running()
+        # aborte el arranque de una pasada programada por systemd.
+        with portalocker.Lock(lock_path, timeout=1):
             # Completar algunas pendientes antes de traer nuevas, sin solapar el siguiente cron.
             try:
                 retry_summarize_pending(limit=5, days=15)
@@ -382,12 +384,22 @@ def retry_summarize_pending(limit: int = 50, days: int = 15):
                 news.is_ai_filtered = True
                 news.ai_filter_reason = ai_filter_reason
                 news.is_ai_processed = True
-                news.save()
+                fields = [
+                    'description', 'short_answer', 'is_filtered',
+                    'is_ai_filtered', 'ai_filter_reason', 'is_ai_processed',
+                ]
+                if title_es:
+                    fields.append('title_es')
+                news.save(update_fields=fields)
                 processed += 1
                 continue
 
-            # Actualizar solo si hay cambios reales
-            new_description = processed_description if processed_description else news.description
+            if not processed_description:
+                # La IA no respondió: cortar el lote para no acumular fallos seguidos.
+                break
+
+            # Actualizar solo si hay cambios reales (sin tocar is_saved/is_deleted).
+            new_description = processed_description
             new_short_answer = short_answer if short_answer is not None else news.short_answer
 
             if (
@@ -398,7 +410,10 @@ def retry_summarize_pending(limit: int = 50, days: int = 15):
                 news.description = new_description
                 news.short_answer = new_short_answer
                 news.is_ai_processed = True
-                news.save()
+                fields = ['description', 'short_answer', 'is_ai_processed']
+                if title_es:
+                    fields.append('title_es')
+                news.save(update_fields=fields)
                 processed += 1
 
         logger.info(f"Reintento resúmenes completado. Noticias procesadas: {processed}")

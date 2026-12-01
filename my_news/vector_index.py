@@ -37,7 +37,7 @@ class VectorIndexService:
             raise VectorIndexUnavailable(
                 "qdrant-client no está instalado. Instálalo con 'pip install qdrant-client'."
             ) from exc
-        self.client = QdrantClient(url=url, api_key=api_key)
+        self.client = QdrantClient(url=url, api_key=api_key, timeout=10)
         self.collection = collection
         # ``ensure_collection`` se llamaba una vez por noticia y cada llamada
         # era un ``get_collections()`` por HTTP: 8,2 ms medidos en la Pi, 70

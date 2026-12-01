@@ -3,6 +3,7 @@ import feedparser
 import requests
 import io
 import os
+import tempfile
 from datetime import timezone as dt_timezone
 from email.utils import parsedate_to_datetime
 from PIL import Image
@@ -14,26 +15,46 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from Bookshelf.html_sanitizer import sanitize_html
+from Bookshelf.http_utils import is_http_url
 from . import cover_colors
 from .models import Book
 
 logger = logging.getLogger(__name__)
+MAX_COVER_IMAGE_BYTES = 10 * 1024 * 1024
+_SHOW_ID_RE = re.compile(r'/show/(\d+)(?:[.\-/]|$)')
 
 
 def modify_cover_url(cover_url):
     return re.sub(r'(_SX\d+_SY\d+_|_SY\d+_SX\d+_|_SX\d+_|_SY\d+_)', '_SY700_', cover_url)
 
+
 def convert_to_webp(source, destination_path):
-    """Reduce la imagen a 300x450 como mucho y la guarda en webp.
+    """Reduce la imagen a 300x450 como mucho y la guarda en webp de forma atómica.
 
     `source` puede ser una ruta o un fichero en memoria. Los fallos se
     propagan: quien llama decide cómo registrarlos.
     """
-    with Image.open(source) as img:
-        img.thumbnail((300, 450), Image.Resampling.LANCZOS)
-        if img.mode in ("RGBA", "P"):
-            img = img.convert("RGB")
-        img.save(destination_path, 'WEBP')
+    dest_dir = os.path.dirname(os.path.abspath(destination_path))
+    os.makedirs(dest_dir, exist_ok=True)
+    tmp_path = None
+    try:
+        with Image.open(source) as img:
+            img.thumbnail((300, 450), Image.Resampling.LANCZOS)
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            with tempfile.NamedTemporaryFile(
+                dir=dest_dir, prefix='.webp.', suffix='.tmp', delete=False,
+            ) as tmp:
+                tmp_path = tmp.name
+                img.save(tmp, 'WEBP')
+        os.replace(tmp_path, destination_path)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def download_as_webp(url, file_path, *, error_label):
@@ -45,10 +66,21 @@ def download_as_webp(url, file_path, *, error_label):
     entera (una imagen que falta se vuelve a intentar en la siguiente pasada) y
     no anota color de una imagen que no se llegó a guardar.
     """
+    if not is_http_url(url):
+        logger.warning("URL de imagen rechazada para %s: %r", error_label, url)
+        return
     try:
-        response = requests.get(url, timeout=30)
+        response = requests.get(
+            url,
+            timeout=30,
+            headers={'User-Agent': 'Mozilla/5.0 (compatible; johanfer-bookshelf/1.0)'},
+        )
         response.raise_for_status()
-        convert_to_webp(io.BytesIO(response.content), file_path)
+        content = response.content
+        if isinstance(content, (bytes, bytearray)) and len(content) > MAX_COVER_IMAGE_BYTES:
+            logger.warning("Imagen demasiado grande (>10 MB) para %s", error_label)
+            return
+        convert_to_webp(io.BytesIO(content), file_path)
         # El color medio pinta el hueco de la tarjeta mientras carga la imagen.
         cover_colors.remember(file_path)
     except Exception:
@@ -99,16 +131,65 @@ def normalize_goodreads_book_link(entry):
     return (entry.get("link") or "").split("?", 1)[0]
 
 
-def find_existing_book(goodreads_id, book_link):
-    query = Q()
-    if goodreads_id:
-        query |= Q(goodreads_id=goodreads_id)
-        query |= Q(book_link__contains=f"/show/{goodreads_id}")
-    if book_link:
-        query |= Q(book_link=book_link)
-    if not query:
+def _extract_show_id(book_link):
+    match = _SHOW_ID_RE.search(book_link or '')
+    return match.group(1) if match else None
+
+
+def _build_book_index():
+    by_gid = {}
+    by_link = {}
+    by_show_id = {}
+    for book in Book.objects.all():
+        if book.goodreads_id:
+            by_gid.setdefault(book.goodreads_id, book)
+        if book.book_link:
+            by_link.setdefault(book.book_link, book)
+            show_id = _extract_show_id(book.book_link)
+            if show_id:
+                by_show_id.setdefault(show_id, book)
+    return by_gid, by_link, by_show_id
+
+
+def _register_book_in_index(index, book):
+    if index is None:
+        return
+    by_gid, by_link, by_show_id = index
+    if book.goodreads_id:
+        by_gid[book.goodreads_id] = book
+    if book.book_link:
+        by_link[book.book_link] = book
+        show_id = _extract_show_id(book.book_link)
+        if show_id:
+            by_show_id[show_id] = book
+
+
+def find_existing_book(goodreads_id, book_link, *, index=None):
+    if index is not None:
+        by_gid, by_link, by_show_id = index
+        if goodreads_id and goodreads_id in by_gid:
+            return by_gid[goodreads_id]
+        if book_link and book_link in by_link:
+            return by_link[book_link]
+        if goodreads_id and goodreads_id in by_show_id:
+            return by_show_id[goodreads_id]
         return None
-    return Book.objects.filter(query).first()
+
+    if goodreads_id:
+        exact = Book.objects.filter(goodreads_id=goodreads_id).first()
+        if exact is not None:
+            return exact
+    if book_link:
+        exact_link = Book.objects.filter(book_link=book_link).first()
+        if exact_link is not None:
+            return exact_link
+    if goodreads_id:
+        # Borde explícito tras el ID: evita que /show/1234 coincida con /show/12345.
+        pattern = re.compile(rf'/show/{re.escape(goodreads_id)}(?:[.\-/]|$)')
+        for candidate in Book.objects.filter(book_link__contains=f"/show/{goodreads_id}"):
+            if pattern.search(candidate.book_link or ''):
+                return candidate
+    return None
 
 
 def build_rss_page_url(rss_url, page_number, per_page):
@@ -307,6 +388,7 @@ def refresh_books_data():
     created = 0
     updated = 0
     unchanged = 0
+    book_index = _build_book_index()
 
     for entry in reversed(entries):
         goodreads_id = (entry.get("book_id") or "").strip() or None
@@ -320,7 +402,7 @@ def refresh_books_data():
                 continue
 
             with transaction.atomic():
-                book = find_existing_book(goodreads_id, book_link)
+                book = find_existing_book(goodreads_id, book_link, index=book_index)
                 is_new = book is None
                 if is_new:
                     book = Book()
@@ -334,6 +416,7 @@ def refresh_books_data():
                     is_reading=False,  # está en la estantería "read": terminado
                 )
                 escrito = _guardar_libro(book, is_new, cambiados)
+                _register_book_in_index(book_index, book)
 
             # La descarga va fuera de la transacción para no mantener
             # bloqueada la BD (SQLite) durante peticiones de red.

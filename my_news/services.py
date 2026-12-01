@@ -128,6 +128,7 @@ class EmbeddingService:
                 continue
 
             vectores = None
+            rate_limited_or_unavailable = False
             for attempt in range(max_retries):
                 try:
                     respuesta = client.models.embed_content(
@@ -152,19 +153,29 @@ class EmbeddingService:
                     ]
                     break
                 except Exception as exc:
-                    if "429" in str(exc) and attempt < max_retries - 1:
-                        wait_time = (attempt + 1) * 5
-                        logger.warning(
-                            "Límite de peticiones alcanzado en el lote de embeddings. "
-                            "Esperando %s segundos...", wait_time
-                        )
-                        time.sleep(wait_time)
-                        continue
+                    err_text = str(exc)
+                    is_transient = any(
+                        token in err_text
+                        for token in ('429', 'RESOURCE_EXHAUSTED', '503', '500', 'UNAVAILABLE', 'DEADLINE_EXCEEDED', 'timed out')
+                    ) or 'Timeout' in type(exc).__name__
+                    if is_transient:
+                        rate_limited_or_unavailable = True
+                        if attempt < max_retries - 1:
+                            wait_time = (attempt + 1) * 5
+                            logger.warning(
+                                "Error transitorio en el lote de embeddings (%s). "
+                                "Esperando %s segundos...", type(exc).__name__, wait_time
+                            )
+                            time.sleep(wait_time)
+                            continue
                     logger.exception("Error generando el lote de embeddings")
                     break
 
             if vectores is None:
-                # Respaldo: uno a uno, que es lo que se hacía siempre.
+                if rate_limited_or_unavailable:
+                    # No amplificar un 429/503 multiplicándolo por 32 llamadas individuales.
+                    continue
+                # Respaldo: uno a uno solo para fallos de entrada o desajuste de cantidad.
                 for i in posiciones:
                     resultados[i] = EmbeddingService.generate_embedding(
                         limpios[i], client, max_retries=max_retries
@@ -305,7 +316,7 @@ class EmbeddingService:
                         publicado = payload.get('published_ts') or 0
                         umbral_hit = (
                             threshold if publicado >= frontera_reciente
-                            else LONG_WINDOW_THRESHOLD
+                            else max(threshold, LONG_WINDOW_THRESHOLD)
                         )
                         if score > mejor_puntuacion:
                             mejor_puntuacion = score
@@ -419,23 +430,6 @@ class FeedService:
         1,
     )
     _DEFAULT_FILTER_INSTRUCTIONS = "(No hay instrucciones de filtro IA activas)"
-    _NEWS_ANALYSIS_RESPONSE_FORMAT = {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "news_analysis",
-            "strict": True,
-            "schema": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
-                    "summary": {"type": "string"},
-                    "short_answer": {"type": ["string", "null"]},
-                    "ai_filter": {"type": ["string", "null"]},
-                },
-                "required": ["summary", "short_answer", "ai_filter"],
-            },
-        },
-    }
 
     _GEMINI_CLIENT = None
     # Último fallo al hablar con la IA, para poder explicarlo en el feed en vez
@@ -446,13 +440,10 @@ class FeedService:
 
     @staticmethod
     def initialize_gemini():
-        """Cliente Gemini - solo para embeddings"""
+        """Cliente Gemini compartido (con plazo de red configurado) para embeddings."""
         if FeedService._GEMINI_CLIENT is None:
-            api_key = getattr(settings, 'GOOGLE_API_KEY', None) or os.environ.get('GOOGLE_API_KEY')
-            if not api_key:
-                raise ValueError("GOOGLE_API_KEY no configurada. Agrégala en settings.py o como variable de entorno.")
-            from google import genai
-            FeedService._GEMINI_CLIENT = genai.Client(api_key=api_key)
+            from .ai_providers import GeminiProvider
+            FeedService._GEMINI_CLIENT = GeminiProvider.cliente()
         return FeedService._GEMINI_CLIENT
 
     @staticmethod
@@ -869,6 +860,10 @@ class FeedService:
             logger.warning('JSON inválido de %s: %s', proveedor.nombre, e)
             return None
 
+        if not ({'summary', 'short_answer', 'ai_filter'} & set(datos)):
+            logger.warning('%s devolvió JSON sin campos esperados.', proveedor.nombre)
+            return None
+
         summary = FeedService._clean_optional_text(datos.get('summary'))
         short_answer = FeedService._clean_optional_text(datos.get('short_answer'))
         ai_filter = FeedService._clean_optional_text(datos.get('ai_filter'))
@@ -927,6 +922,8 @@ class FeedService:
 
     @staticmethod
     def get_full_article_content(url):
+        if not is_http_url(url):
+            return {'text': None, 'image_url': None}
         try:
             # La misma cabecera de navegador que los extractores de comentarios.
             # Antes se presentaba como Chrome 91, de 2021: justo lo que el
@@ -935,6 +932,10 @@ class FeedService:
             from .comment_extractors import REQUEST_HEADERS
             response = requests.get(url, headers=REQUEST_HEADERS, timeout=10)
             response.raise_for_status()
+            raw_content = response.content
+            if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > 5 * 1024 * 1024:
+                logger.warning("Artículo demasiado grande (>5 MB), se omite: %s", url)
+                return {'text': None, 'image_url': None}
             
             # Intentar decodificar explícitamente como UTF-8
             try:
@@ -1195,6 +1196,26 @@ class FeedService:
                 plain_description = FeedService.prepare_content_for_ai(
                     entry.title, original_description, content_limit=None
                 )
+                # Revalidar palabras filtro de cuerpo completo ahora que llegó el artículo.
+                body_patterns = [p for p in filter_word_patterns if not p[0].title_only]
+                if body_patterns:
+                    should_filter_body, body_filter_word = FeedService.should_filter_news(
+                        entry.title, plain_description, body_patterns
+                    )
+                    if should_filter_body:
+                        logger.info(f"Noticia FILTRADA tras deep_search por palabra clave: {body_filter_word.word}")
+                        guardada = FeedService._guardar_noticia(
+                            item, 'filtrada por keyword',
+                            short_answer=None,
+                            description=sanitize_html(plain_description[:2000]),
+                            is_filtered=True,
+                            filtered_by=body_filter_word,
+                            image_url=image_url,
+                            is_ai_processed=True,
+                        )
+                        if guardada is not None:
+                            creadas += 1
+                        return None, creadas
                 # El mismo límite amplio cubre tanto el RSS como el artículo
                 # descargado sin penalizar a las fuentes que ya entregan el
                 # cuerpo completo en el feed.
@@ -1249,7 +1270,10 @@ class FeedService:
         sources = list(FeedSource.objects.filter(active=True))
         logger.info(f"Procesando {len(sources)} fuentes activas con {ai_model_name}")
 
-        all_entries = FeedService._recolectar_entradas(sources, pasada.fifteen_days_ago)
+        fetched_sources = []
+        all_entries = FeedService._recolectar_entradas(
+            sources, pasada.fifteen_days_ago, fetched_sources=fetched_sources
+        )
 
         # Procesar todas las entradas en orden (de más antigua a más reciente)
         # Se procesa por tandas y no de una: la tanda es lo que se pide a la
@@ -1269,7 +1293,7 @@ class FeedService:
             if pasada.detener:
                 break
 
-        FeedService._cerrar_pasada(sources, pasada, start_time)
+        FeedService._cerrar_pasada(fetched_sources, pasada, start_time)
         return pasada.new_articles_count
 
     @staticmethod
@@ -1286,16 +1310,14 @@ class FeedService:
             return None, DEFAULT_AI_MODEL
 
     @staticmethod
-    def _recolectar_entradas(sources, fifteen_days_ago):
+    def _recolectar_entradas(sources, fifteen_days_ago, fetched_sources=None):
         """Entradas nuevas de todas las fuentes, de más antigua a más reciente.
 
-        Se salta lo que ya está en la base (por guid) y lo anterior a la última
-        noticia visible de cada fuente. Una fuente que no responde se omite en
-        esta pasada sin tumbar las demás.
+        Se salta lo que ya está en la base (por guid, incluidas las guardadas de
+        más de 15 días) y lo anterior a la última noticia visible de cada fuente.
+        Una fuente o entrada malformada se omite sin tumbar las demás.
         """
-        existing_guids = set(
-            News.objects.filter(published_date__gte=fifteen_days_ago).values_list('guid', flat=True)
-        )
+        existing_guids = set(News.objects.values_list('guid', flat=True))
 
         # Obtener última fecha visible por fuente en una sola consulta (evita N+1)
         source_ids = [source.id for source in sources]
@@ -1334,44 +1356,58 @@ class FeedService:
             except requests.RequestException:
                 logger.exception(f"Error descargando feed de {source.name}; se omite esta fuente en este ciclo.")
                 continue
+            if fetched_sources is not None:
+                fetched_sources.append(source)
             logger.info(f"Encontradas {len(feed.entries)} entradas en el feed")
 
             # Recolectar entradas válidas
             for entry in feed.entries:
-                # Convertir la fecha de publicación
-                if hasattr(entry, 'published_parsed') and entry.published_parsed:
-                    # Crear fecha en UTC (los feeds generalmente usan UTC como estándar)
-                    published_utc = datetime(*entry.published_parsed[:6])
-                    if timezone.is_naive(published_utc):
-                        published_utc = timezone.make_aware(published_utc, timezone=dt_timezone.utc)
+                try:
+                    # Convertir la fecha de publicación
+                    if hasattr(entry, 'published_parsed') and entry.published_parsed:
+                        # Crear fecha en UTC (los feeds generalmente usan UTC como estándar)
+                        published_utc = datetime(*entry.published_parsed[:6])
+                        if timezone.is_naive(published_utc):
+                            published_utc = timezone.make_aware(published_utc, timezone=dt_timezone.utc)
 
-                    # Convertir a la zona horaria del proyecto
-                    published = published_utc.astimezone(timezone.get_current_timezone())
-                else:
-                    published = timezone.now()
+                        # Convertir a la zona horaria del proyecto
+                        published = published_utc.astimezone(timezone.get_current_timezone())
+                    else:
+                        published = timezone.now()
 
-                # Si la noticia es más antigua que el límite, la saltamos
-                if published < cutoff_date:
+                    # Si la noticia es más antigua que el límite, la saltamos
+                    if published < cutoff_date:
+                        continue
+
+                    # Verificar si la noticia ya existe
+                    raw_link = getattr(entry, 'link', None) or entry.get('link', '')
+                    guid = entry.get('id') or raw_link
+                    if not guid or not raw_link:
+                        continue
+                    # GUIDs desmesurados: usar un hash estable para poder
+                    # guardarlos y que la deduplicación siga funcionando.
+                    if len(guid) > 400:
+                        guid = 'sha256:' + hashlib.sha256(guid.encode('utf-8')).hexdigest()
+                    if guid in existing_guids:
+                        continue
+
+                    existing_guids.add(guid)
+
+                    # Agregar la entrada a la lista con su fuente y fecha
+                    all_entries.append({
+                        'entry': entry,
+                        'source': source,
+                        'published': published,
+                        'guid': guid
+                    })
+                except Exception:
+                    logger.warning(
+                        "Entrada malformada omitida en %s: %r",
+                        source.name,
+                        getattr(entry, 'title', '')[:80],
+                        exc_info=True,
+                    )
                     continue
-
-                # Verificar si la noticia ya existe
-                guid = entry.get('id', entry.link)
-                # GUIDs desmesurados: usar un hash estable para poder
-                # guardarlos y que la deduplicación siga funcionando.
-                if len(guid) > 400:
-                    guid = 'sha256:' + hashlib.sha256(guid.encode('utf-8')).hexdigest()
-                if guid in existing_guids:
-                    continue
-
-                existing_guids.add(guid)
-
-                # Agregar la entrada a la lista con su fuente y fecha
-                all_entries.append({
-                    'entry': entry,
-                    'source': source,
-                    'published': published,
-                    'guid': guid
-                })
 
         # Ordenar todas las entradas de más antigua a más reciente para procesamiento estable
         all_entries.sort(key=lambda x: x['published'])

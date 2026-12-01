@@ -89,6 +89,7 @@ def _build_page_response(request, *, order, page, cursor, search_query, saved_on
     # sin él, se busca por posición. Un cursor que no se entiende se ignora
     # y sale la primera página.
     anchor_date = anchor_id = None
+    out_of_range = False
     if cursor:
         anchor_date, anchor_id = _parse_cursor(cursor)
     elif page and page > 1:
@@ -98,14 +99,20 @@ def _build_page_response(request, *, order, page, cursor, search_query, saved_on
         anchor_row = list(base_qs.values_list('published_date', 'id')[anchor_idx:anchor_idx + 1])
         if anchor_row:
             anchor_date, anchor_id = anchor_row[0]
-    if anchor_date is not None and anchor_id is not None:
-        base_qs = base_qs.filter(
-            _keyset_after('published_date', anchor_date, anchor_id, ascending=order == 'asc')
-        )
+        else:
+            out_of_range = True
+    if out_of_range:
+        items = []
+        has_more = False
+    else:
+        if anchor_date is not None and anchor_id is not None:
+            base_qs = base_qs.filter(
+                _keyset_after('published_date', anchor_date, anchor_id, ascending=order == 'asc')
+            )
 
-    items = list(base_qs[:PAGE_SIZE + 1])
-    has_more = len(items) > PAGE_SIZE
-    items = items[:PAGE_SIZE]
+        items = list(base_qs[:PAGE_SIZE + 1])
+        has_more = len(items) > PAGE_SIZE
+        items = items[:PAGE_SIZE]
     cards = [_serialize_news_card(article, request) for article in items]
 
     next_cursor = None
@@ -238,10 +245,16 @@ class NewsListView(ListView):
         except (ValueError, TypeError):
             current_page = 1
 
-        current_queryset = self.get_queryset()
         context['current_page'] = current_page
         context['order'] = self.request.GET.get('order', 'desc')
-        latest_created = current_queryset.order_by('-created_at', '-id').values_list('created_at', 'id').first()
+        # Cursor sobre el feed sin filtrar por ?q=: check_new_news sondea el feed
+        # global, así que usar un cursor de búsqueda arrastraría noticias viejas.
+        latest_created = (
+            News.visible.filter(is_saved=self.saved_only)
+            .order_by('-created_at', '-id')
+            .values_list('created_at', 'id')
+            .first()
+        )
         context['initial_news_cursor'] = f"{latest_created[0].isoformat()}|{latest_created[1]}" if latest_created else None
         context['news_view_mode'] = {'saved_only': self.saved_only}
         # Aviso de que la ingesta está parada o pausada. Solo en la vista
@@ -400,7 +413,7 @@ def undo_delete(request, pk):
     try:
         saved_only = request.POST.get('saved_only', 'false').lower() == 'true'
         search_query = (request.POST.get('q') or '').strip() or None
-        news = News.objects.get(pk=pk)
+        news = News.objects.select_related('source').get(pk=pk)
         if news.is_deleted:
             news.is_deleted = False
             news.deleted_at = None
@@ -408,7 +421,10 @@ def undo_delete(request, pk):
             news.is_filtered = False
             news.is_ai_filtered = False
             news.is_redundant = False
-            news.save()
+            news.save(update_fields=[
+                'is_deleted', 'deleted_at', 'is_filtered',
+                'is_ai_filtered', 'is_redundant',
+            ])
             _bump_cache_version()
 
         total_news, total_pages = _get_total_news_and_pages(search_query, saved_only=saved_only)
