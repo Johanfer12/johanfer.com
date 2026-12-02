@@ -8,12 +8,12 @@
 {% endblock %}
 {% block content %}
     
-    <div id="book-container" class="book-container" data-has-next="{{ has_next|yesno:'true,false' }}">
+    <main id="book-container" class="book-container" data-has-next="{{ has_next|yesno:'true,false' }}">
         {% for book in page_obj %}
         {% include 'book_item.html' %}
         {% endfor %}
         
-    </div>
+    </main>
 
     {% include 'feed_loader.html' with loader_label='libros' %}
 
@@ -59,12 +59,12 @@
     </div>
 {% endblock %}
 {% block scripts %}
-    <script src="{% static 'js/modal.js' %}"></script>
-    <script src="{% static 'js/infinite_scroll_core.js' %}"></script>
-    <script src="{% static 'js/infinite_scroll.js' %}"></script>
-    <script src="{% static 'js/books_scroll_top.js' %}"></script>
-    <script src="{% static 'js/search_modal.js' %}"></script>
-    <script src="{% static 'js/books_search.js' %}"></script>
-    <script src="{% static 'js/sort_modal.js' %}"></script>
-    <script src="{% static 'js/fab_stack.js' %}"></script>
+    <script src="{% static 'js/modal.js' %}" defer></script>
+    <script src="{% static 'js/infinite_scroll_core.js' %}" defer></script>
+    <script src="{% static 'js/infinite_scroll.js' %}" defer></script>
+    <script src="{% static 'js/books_scroll_top.js' %}" defer></script>
+    <script src="{% static 'js/search_modal.js' %}" defer></script>
+    <script src="{% static 'js/books_search.js' %}" defer></script>
+    <script src="{% static 'js/sort_modal.js' %}" defer></script>
+    <script src="{% static 'js/fab_stack.js' %}" defer></script>
 {% endblock %}

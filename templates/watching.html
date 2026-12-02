@@ -8,7 +8,7 @@
 {% endblock %}
 {% block content %}
 
-    <div id="watch-container" class="book-container"
+    <main id="watch-container" class="book-container"
          data-has-next="{{ has_next|yesno:'true,false' }}"
          data-watch-noun="{{ watch_noun }}">
         {% for card in cards %}
@@ -18,7 +18,7 @@
             Aún no hay {{ watch_label }} sincronizadas desde Simkl.
         </p>
         {% endfor %}
-    </div>
+    </main>
 
     {% include 'feed_loader.html' with loader_label=watch_label %}
 
@@ -64,12 +64,12 @@
     </div>
 {% endblock %}
 {% block scripts %}
-    <script src="{% static 'js/books_scroll_top.js' %}"></script>
-    <script src="{% static 'js/modal.js' %}"></script>
-    <script src="{% static 'js/infinite_scroll_core.js' %}"></script>
-    <script src="{% static 'js/watching_scroll.js' %}"></script>
-    <script src="{% static 'js/search_modal.js' %}"></script>
-    <script src="{% static 'js/watching_search.js' %}"></script>
-    <script src="{% static 'js/sort_modal.js' %}"></script>
-    <script src="{% static 'js/fab_stack.js' %}"></script>
+    <script src="{% static 'js/books_scroll_top.js' %}" defer></script>
+    <script src="{% static 'js/modal.js' %}" defer></script>
+    <script src="{% static 'js/infinite_scroll_core.js' %}" defer></script>
+    <script src="{% static 'js/watching_scroll.js' %}" defer></script>
+    <script src="{% static 'js/search_modal.js' %}" defer></script>
+    <script src="{% static 'js/watching_search.js' %}" defer></script>
+    <script src="{% static 'js/sort_modal.js' %}" defer></script>
+    <script src="{% static 'js/fab_stack.js' %}" defer></script>
 {% endblock %}

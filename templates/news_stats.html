@@ -12,7 +12,7 @@
 {% block body_attrs %} class="has-header stats-page news-stats-page"{% endblock %}
 {% block footer %}{% endblock %}
 {% block content %}
-    <div class="statistics-container">
+    <main class="statistics-container">
         <div class="statistics-content">
             <h2>Estadísticas del feed</h2>
 
@@ -68,7 +68,7 @@
             <p class="news-stats-empty">No hay noticias en este periodo.</p>
             {% endif %}
         </div>
-    </div>
+    </main>
 
     {% if total_news_window %}
     <script>

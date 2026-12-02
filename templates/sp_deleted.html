@@ -8,7 +8,7 @@
 {% endblock %}
 {% block content %}
     
-    <div class="content-container">
+    <main class="content-container">
         <div class="music-grid">
             <!-- Canciones eliminadas -->
             <div class="music-section full-width">
@@ -46,8 +46,8 @@
                 </div>
             </div>
         </div>
-    </div>
+    </main>
 {% endblock %}
 {% block scripts %}
-    <script src="{% static 'js/audio-player.js' %}"></script>
+    <script src="{% static 'js/audio-player.js' %}" defer></script>
 {% endblock %}

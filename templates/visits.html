@@ -8,7 +8,7 @@
 {% block footer %}{% endblock %}
 {% block content %}
 
-    <div class="visits-wrap">
+    <main class="visits-wrap">
         <div class="visits-toolbar">
             <form method="get" id="visits-filter-form">
                 <div class="filter-grid">
@@ -133,7 +133,7 @@
             <div class="visits-empty">No hay visitas que coincidan con los filtros.</div>
             {% endif %}
         </form>
-    </div>
+    </main>
     <div class="delete-modal" id="delete-confirmation-modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title" aria-describedby="delete-modal-message" hidden>
         <div class="delete-modal-backdrop" data-close-delete-modal></div>
         <div class="delete-modal-panel" role="document">
@@ -146,5 +146,5 @@
         </div>
     </div>
     <template id="bot-icon-template"><span class="bot-badge" role="img"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3"/><circle cx="12" cy="2.6" r="0.9" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="11" rx="3"/><circle cx="9.2" cy="11.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="14.8" cy="11.5" r="1.4" fill="currentColor" stroke="none"/><path d="M9.5 15h5"/><path d="M2.5 11v3M21.5 11v3"/><path d="M8.5 17.5v3M15.5 17.5v3"/></svg></span></template>
-    <script src="{% static 'js/visits.js' %}"></script>
+    <script src="{% static 'js/visits.js' %}" defer></script>
 {% endblock %}

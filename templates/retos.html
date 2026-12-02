@@ -14,11 +14,11 @@
 {% endblock %}
 {% block body_attrs %} class="has-header stats-page retos-page"{% endblock %}
 {% block content %}
-    <div class="statistics-container">
+    <main class="statistics-container">
         <div class="statistics-content">
             {% include 'retos_'|add:tema|add:'.html' %}
         </div>
-    </div>
+    </main>
 
     <div class="fab-stack" id="fabStack">
         <div class="fab-menu" id="fabMenu">
@@ -52,9 +52,9 @@
 {% endblock %}
 {% block scripts %}
     {% for id, valor in datos_graficas.items %}{{ valor|json_script:id }}
-    {% endfor %}<script src="{% static 'js/modal.js' %}"></script>
+    {% endfor %}<script src="{% static 'js/modal.js' %}" defer></script>
     <script defer src="{% static 'js/charts_common.js' %}"></script>
     <script defer src="{% static 'js/retos_common.js' %}"></script>
     <script defer src="{% static 'js/retos_'|add:tema|add:'.js' %}"></script>
-    <script src="{% static 'js/fab_stack.js' %}"></script>
+    <script src="{% static 'js/fab_stack.js' %}" defer></script>
 {% endblock %}

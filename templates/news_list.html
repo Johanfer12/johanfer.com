@@ -16,7 +16,7 @@
 {% block footer %}{% endblock %}
 {% block content %}
     
-    <div class="main-content">
+    <main class="main-content">
         {% if ingestion_alert %}
         <div class="ingest-alert ingest-alert--{{ ingestion_alert.level }}" role="status">
             <svg class="ingest-alert__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -72,7 +72,7 @@
             {% endif %}
         </div>
         {% endif %}
-    </div>
+    </main>
 
     <button type="button" class="book-scroll-top-btn news-scroll-top" id="bookScrollTopBtn" title="Volver arriba" aria-label="Volver arriba">
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512" aria-hidden="true">
@@ -179,10 +179,10 @@
     {{ initial_news_cursor|json_script:"initial-news-cursor" }}
     {{ news_view_mode|json_script:"news-view-mode" }}
 
-    <script src="{% static 'js/news_cards_common.js' %}"></script>
-    <script src="{% static 'js/news_comments.js' %}"></script>
-    {% if user.is_superuser %}<script src="{% static 'js/news_filter_word.js' %}"></script>{% endif %}
-    <script src="{% static 'js/news_script.js' %}"></script>
-    <script src="{% static 'js/books_scroll_top.js' %}"></script>
-    <script src="{% static 'js/reader_mode.js' %}"></script>
+    <script src="{% static 'js/news_cards_common.js' %}" defer></script>
+    <script src="{% static 'js/news_comments.js' %}" defer></script>
+    {% if user.is_superuser %}<script src="{% static 'js/news_filter_word.js' %}" defer></script>{% endif %}
+    <script src="{% static 'js/news_script.js' %}" defer></script>
+    <script src="{% static 'js/books_scroll_top.js' %}" defer></script>
+    <script src="{% static 'js/reader_mode.js' %}" defer></script>
 {% endblock %}
