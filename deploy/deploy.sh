@@ -36,13 +36,17 @@ source env/bin/activate || {
     exit 1
 }
 
-# 5) Instalar dependencias
+# 5) Instalar dependencias solo si requirements.txt cambió (evita CPU/red/SD en la Pi)
 if [[ -f requirements.txt ]]; then
-    echo "Actualizando pip y herramientas base..."
-    python -m pip install --upgrade pip setuptools wheel
-
-    echo "Instalando dependencias desde requirements.txt..."
-    python -m pip install -r requirements.txt --no-cache-dir
+    REQ_HASH_FILE="env/.requirements.sha256"
+    REQ_HASH="$(sha256sum requirements.txt | awk '{print $1}')"
+    if [[ ! -f "$REQ_HASH_FILE" ]] || [[ "$(cat "$REQ_HASH_FILE")" != "$REQ_HASH" ]]; then
+        echo "Instalando dependencias desde requirements.txt..."
+        python -m pip install -r requirements.txt --no-cache-dir
+        echo "$REQ_HASH" > "$REQ_HASH_FILE"
+    else
+        echo "requirements.txt sin cambios; se omite pip install."
+    fi
 else
     echo "ADVERTENCIA: requirements.txt no existe; se omite la instalación de dependencias."
 fi

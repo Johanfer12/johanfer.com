@@ -77,9 +77,9 @@ async function handleHome(request, event) {
     const cached = await cache.match(HOME_URL);
 
     const network = fetch(request)
-        .then((response) => {
+        .then(async (response) => {
             if (response && response.ok && response.type === 'basic') {
-                cache.put(HOME_URL, response.clone());
+                await cache.put(HOME_URL, response.clone()).catch(() => null);
             }
             return response;
         })
@@ -102,20 +102,23 @@ async function handleHome(request, event) {
 
 // Estaticos y portadas: cache primero (los estaticos llevan hash en el nombre y
 // las portadas no cambian), revalidando en segundo plano.
-async function handleAsset(request) {
+async function handleAsset(request, event) {
     const cache = await caches.open(CACHE_NAME);
     const cached = await cache.match(request);
 
     const network = fetch(request)
-        .then((response) => {
+        .then(async (response) => {
             if (response && response.ok && response.type === 'basic') {
-                cache.put(request, response.clone());
+                await cache.put(request, response.clone()).catch(() => null);
             }
             return response;
         })
         .catch(() => null);
 
     if (cached) {
+        if (event) {
+            event.waitUntil(network);
+        }
         return cached;
     }
     const response = await network;
@@ -126,13 +129,13 @@ async function handleAsset(request) {
 // byte por byte la misma. Antes se pedia igual, asi que cada carga de la app
 // disparaba una docena de peticiones de fondo contra el servidor para
 // reescribir en la cache lo que ya estaba.
-async function handleImmutableAsset(request) {
+async function handleImmutableAsset(request, event) {
     const cache = await caches.open(CACHE_NAME);
     const cached = await cache.match(request);
     if (cached) {
         return cached;
     }
-    return handleAsset(request);
+    return handleAsset(request, event);
 }
 
 self.addEventListener('fetch', (event) => {
@@ -164,8 +167,8 @@ self.addEventListener('fetch', (event) => {
     if (isCacheableAsset(url)) {
         event.respondWith(
             HASHED_ASSET.test(url.pathname)
-                ? handleImmutableAsset(request)
-                : handleAsset(request)
+                ? handleImmutableAsset(request, event)
+                : handleAsset(request, event)
         );
     }
 });

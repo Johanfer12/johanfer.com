@@ -78,9 +78,18 @@ window.createInfiniteScroll = function ({container, endpoint, params, render, on
         return search;
     };
 
-    const request = (search) => fetch(`${endpoint}?${search.toString()}`, {
+    let activeController = null;
+    let requestSeq = 0;
+
+    const request = (search, signal) => fetch(`${endpoint}?${search.toString()}`, {
         headers: {'X-Requested-With': 'XMLHttpRequest'},
-    }).then((response) => response.json());
+        signal,
+    }).then((response) => {
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        return response.json();
+    });
 
     const nearBottom = () =>
         window.innerHeight + window.scrollY >= document.body.offsetHeight - PREFETCH_PX;
@@ -113,21 +122,28 @@ window.createInfiniteScroll = function ({container, endpoint, params, render, on
 
         loading = true;
         setLoadingVisible(true);
+        const seq = ++requestSeq;
+        if (activeController) activeController.abort();
+        activeController = new AbortController();
 
         const shown = items().length;
-        request(buildParams(shown, batchSize(shown)))
+        request(buildParams(shown, batchSize(shown)), activeController.signal)
             .then((data) => {
+                if (seq !== requestSeq) return;
                 render(data, {replace: false});
                 hasNext = Boolean(data.has_next);
                 listenWhileThereIsMore();
             })
             .catch((error) => {
+                if (error?.name === 'AbortError' || seq !== requestSeq) return;
                 console.error('Error al cargar más resultados:', error);
                 // Sin esto, un fallo de red dejaría fill() pidiendo en bucle.
                 hasNext = false;
                 listenWhileThereIsMore();
             })
             .finally(() => {
+                if (seq !== requestSeq) return;
+                activeController = null;
                 loading = false;
                 setLoadingVisible(false);
                 requestAnimationFrame(fill);
@@ -139,13 +155,18 @@ window.createInfiniteScroll = function ({container, endpoint, params, render, on
 
         // La URL solo guarda filtros y búsqueda: el tamaño de tanda depende de
         // la pantalla de cada uno.
-        window.history.replaceState({}, '', `${window.location.pathname}?${buildParams().toString()}`);
+        const qs = buildParams().toString();
+        window.history.replaceState({}, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
 
         loading = true;
         setLoadingVisible(true);
+        const seq = ++requestSeq;
+        if (activeController) activeController.abort();
+        activeController = new AbortController();
 
-        return request(buildParams(0, batchSize(0)))
+        return request(buildParams(0, batchSize(0)), activeController.signal)
             .then((data) => {
+                if (seq !== requestSeq) return data;
                 render(data, {replace: true});
                 hasNext = Boolean(data.has_next);
                 if (onLoaded) {
@@ -155,10 +176,13 @@ window.createInfiniteScroll = function ({container, endpoint, params, render, on
                 return data;
             })
             .catch((error) => {
+                if (error?.name === 'AbortError' || seq !== requestSeq) return null;
                 console.error('Error al aplicar búsqueda:', error);
                 throw error;
             })
             .finally(() => {
+                if (seq !== requestSeq) return;
+                activeController = null;
                 loading = false;
                 setLoadingVisible(false);
                 requestAnimationFrame(fill);

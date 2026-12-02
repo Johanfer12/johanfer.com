@@ -84,17 +84,5 @@ document.addEventListener('keydown', function(event) {
     if (event.key === 'Escape') {
         event.preventDefault();
         closeModalElement(modal);
-    } else if (event.key === 'Tab') {
-        const focusable = Array.from(modal.querySelectorAll(
-            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        )).filter((element) => element.getClientRects().length && element.tabIndex >= 0);
-        const first = focusable[0] || modal;
-        const last = focusable[focusable.length - 1] || modal;
-        if (!modal.contains(document.activeElement) ||
-            (event.shiftKey && document.activeElement === first) ||
-            (!event.shiftKey && document.activeElement === last) || !focusable.length) {
-            event.preventDefault();
-            (event.shiftKey ? last : first).focus();
-        }
     }
 });

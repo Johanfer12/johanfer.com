@@ -4,6 +4,7 @@
 Description=Backup cifrado de la base SQLite de johanfer.com
 After=network-online.target
 Wants=network-online.target
+RequiresMountsFor=/var/lib/johanfer-backup
 # Reintentos: ver johanfer-qdrant-backup.service.
 StartLimitIntervalSec=2h
 StartLimitBurst=4

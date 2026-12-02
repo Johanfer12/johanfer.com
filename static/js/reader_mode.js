@@ -374,6 +374,7 @@
 
         // Esperar a que la animación de eliminación termine (500ms + margen)
         setTimeout(() => {
+            if (!STATE.active) return;
             STATE.newsCards = getNewsCards();
             if (STATE.newsCards.length === 0) {
                 exitReaderMode();
@@ -474,9 +475,12 @@
             return;
         }
 
-        // Cambiar theme-color a negro puro
+        // Cambiar theme-color a negro puro y recordar el original
         let metaTheme = document.querySelector('meta[name="theme-color"]');
         if (metaTheme) {
+            if (STATE.originalThemeColor == null) {
+                STATE.originalThemeColor = metaTheme.getAttribute('content') || '#070715';
+            }
             metaTheme.setAttribute('content', '#000000');
         }
 
@@ -491,8 +495,10 @@
         DOM.overlay.classList.add('active');
 
         // Ocultar hints después de 5 segundos
-        setTimeout(() => {
-            DOM.overlay.classList.add('hide-hints');
+        if (STATE.hintsTimer) clearTimeout(STATE.hintsTimer);
+        STATE.hintsTimer = setTimeout(() => {
+            STATE.hintsTimer = null;
+            if (STATE.active) DOM.overlay.classList.add('hide-hints');
         }, 5000);
 
         // Añadir listeners de gestos
@@ -507,6 +513,10 @@
 
     const exitReaderMode = () => {
         STATE.active = false;
+        if (STATE.hintsTimer) {
+            clearTimeout(STATE.hintsTimer);
+            STATE.hintsTimer = null;
+        }
 
         // Detener lectura
         stopSpeaking();
@@ -514,7 +524,7 @@
         // Restaurar theme-color original
         let metaTheme = document.querySelector('meta[name="theme-color"]');
         if (metaTheme) {
-            metaTheme.setAttribute('content', '#000000'); // Mantener negro
+            metaTheme.setAttribute('content', STATE.originalThemeColor || '#070715');
         }
 
         // Restaurar scroll del body

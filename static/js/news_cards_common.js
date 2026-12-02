@@ -307,6 +307,7 @@
     };
 
     const fitTitleToSummary = (scope = document) => {
+        const candidates = [];
         scope.querySelectorAll?.('.card-front').forEach((front) => {
             const container = front.closest('.news-card-container');
             // Una tarjeta que entra o sale todavia no tiene su altura real. Si
@@ -318,39 +319,67 @@
 
             const title = front.querySelector('.news-title');
             if (!title) return;
+            candidates.push({ front, title });
+        });
+        if (!candidates.length) return;
 
+        // Fase 1 (escritura en lote): quitar recorte previo.
+        candidates.forEach(({ title }) => {
             title.classList.remove('is-title-clamped');
             title.style.removeProperty('--title-lines');
+        });
 
+        // Fase 2 (lectura en lote): medir sin intercalar escrituras (evita reflows por tarjeta).
+        const toClamp = [];
+        candidates.forEach(({ front, title }) => {
             const lineHeight = getLineHeight(title);
             if (!lineHeight) return;
+            const overflow = front.scrollHeight - front.clientHeight;
+            if (overflow <= 1) return;
+            const naturalLines = Math.max(1, Math.ceil(title.scrollHeight / lineHeight));
+            const targetLines = Math.max(1, Math.min(
+                naturalLines - 1,
+                Math.floor((title.scrollHeight - overflow) / lineHeight)
+            ));
+            toClamp.push({ front, title, lines: targetLines });
+        });
+        if (!toClamp.length) return;
 
-            if (front.scrollHeight <= front.clientHeight + 1) return;
+        // Fase 3 (escritura en lote): aplicar el límite estimado de una vez.
+        toClamp.forEach((item) => {
+            item.title.style.setProperty('--title-lines', String(item.lines));
+            item.title.classList.add('is-title-clamped');
+        });
 
-            const naturalTitleLines = Math.max(1, Math.ceil(title.scrollHeight / lineHeight));
-            for (let titleLines = naturalTitleLines - 1; titleLines >= 1; titleLines -= 1) {
-                title.style.setProperty('--title-lines', String(titleLines));
-                title.classList.add('is-title-clamped');
-                if (front.scrollHeight <= front.clientHeight + 1) break;
-            }
+        // Ajuste fino opcional (1 lectura + 1 escritura) si el redondeo dejó 1 línea de sobra.
+        const stillOverflowing = toClamp.filter(
+            (item) => item.lines > 1 && item.front.scrollHeight > item.front.clientHeight + 1
+        );
+        stillOverflowing.forEach((item) => {
+            item.title.style.setProperty('--title-lines', String(item.lines - 1));
         });
     };
 
     const fitDescriptionToCard = (scope = document) => {
+        if (isMobile()) return;
+        const descriptions = [];
         scope.querySelectorAll?.('.news-description').forEach((description) => {
             const container = description.closest('.news-card-container');
             if (container?.classList.contains('is-inserting') ||
                 container?.classList.contains('inserting') ||
                 container?.classList.contains('collapsing')) return;
-
-            description.classList.remove('is-description-compact');
-            if (isMobile() || description.scrollHeight <= description.clientHeight + 1) return;
-
-            // Un solo escalón, de 15 a 14 px: es el mínimo del texto secundario
-            // (ver --text-sm). Había otro a 13; si a 14 no cabe, el cuadro ya
-            // tiene su propio scroll.
-            description.classList.add('is-description-compact');
+            descriptions.push(description);
         });
+        if (!descriptions.length) return;
+
+        // Fase 1 (escritura), fase 2 (lectura), fase 3 (escritura).
+        descriptions.forEach((description) => description.classList.remove('is-description-compact'));
+        const overflowing = descriptions.filter(
+            (description) => description.scrollHeight > description.clientHeight + 1
+        );
+        // Un solo escalón, de 15 a 14 px: es el mínimo del texto secundario
+        // (ver --text-sm). Si a 14 no cabe, el cuadro ya tiene su propio scroll.
+        overflowing.forEach((description) => description.classList.add('is-description-compact'));
     };
 
     const fitCardText = (scope = document) => {

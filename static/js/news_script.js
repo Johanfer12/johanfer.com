@@ -1301,35 +1301,51 @@
         }
         if (!needs) return;
 
-        const tpl = (pg) => {
+        const buildLink = (pg) => {
             const params = new URLSearchParams(location.search);
             params.set('page', String(pg));
-            return `<a href="?${params.toString()}">${pg === currentPage ? '···' : (pg < currentPage ? 'Anterior' : 'Siguiente')}</a>`;
+            const link = document.createElement('a');
+            link.href = `?${params.toString()}`;
+            link.textContent = pg === currentPage ? '···' : (pg < currentPage ? 'Anterior' : 'Siguiente');
+            return link;
         };
         if (!pagination) {
             pagination = document.createElement('div');
             pagination.className = 'pagination';
             DOM.grid.parentNode.insertBefore(pagination, DOM.grid.nextSibling);
         }
-        pagination.innerHTML = `${currentPage > 1 ? tpl(currentPage - 1) : ''}
-            <span class="active">${currentPage} / ${effectiveTotalPages}</span>
-            ${currentPage < effectiveTotalPages ? tpl(currentPage + 1) : ''}`;
+        const nodes = [];
+        if (currentPage > 1) nodes.push(buildLink(currentPage - 1));
+        const active = document.createElement('span');
+        active.className = 'active';
+        active.textContent = `${currentPage} / ${effectiveTotalPages}`;
+        nodes.push(active);
+        if (currentPage < effectiveTotalPages) nodes.push(buildLink(currentPage + 1));
+        pagination.replaceChildren(...nodes);
     };
 
     const updateCounters = (totalCount, totalPages) => {
         if (totalCount == null) return;
-        if (DOM.counter && +DOM.counter.textContent !== totalCount) {
-            DOM.counter.textContent = totalCount;
+        const countText = String(totalCount);
+        if (DOM.counter && DOM.counter.textContent.trim() !== countText) {
+            DOM.counter.textContent = countText;
             DOM.counter.classList.add('counter-updated');
             setTimeout(() => DOM.counter.classList.remove('counter-updated'), 1_000);
         }
         if (DOM.total) {
             const suffix = isSavedView() ? 'guardadas' : 'noticias';
             if (DOM.counter && DOM.total.contains(DOM.counter)) {
-                DOM.total.innerHTML = `<span class="header-counter">${totalCount}</span> ${suffix}`;
-                DOM.counter = $('.header-counter', DOM.total) || DOM.counter;
+                // Conservar el nodo .header-counter intacto para no romper la
+                // animación ni el MutationObserver de reader_mode.js.
+                DOM.counter.textContent = countText;
+                let suffixNode = DOM.counter.nextSibling;
+                if (suffixNode && suffixNode.nodeType === Node.TEXT_NODE) {
+                    suffixNode.textContent = ` ${suffix}`;
+                } else {
+                    DOM.total.appendChild(document.createTextNode(` ${suffix}`));
+                }
             } else {
-                DOM.total.textContent = `${totalCount} ${suffix}`;
+                DOM.total.textContent = `${countText} ${suffix}`;
             }
         }
         updatePagination(totalPages);
@@ -1755,8 +1771,12 @@
     window.addEventListener('online', () => resumeLiveUpdates({force: true}));
     window.addEventListener('beforeunload', closeNewsStream);
 
-    // Interacción del usuario → reset userInteracted para unir notificaciones
-    ['click', 'scroll'].forEach(evt => document.addEventListener(evt, () => { STATE.userInteracted = true; }));
+    // Interacción del usuario → marcar una sola vez sin mantener listeners activos
+    ['click', 'scroll'].forEach(evt => document.addEventListener(
+        evt,
+        () => { STATE.userInteracted = true; },
+        { once: true, passive: true }
+    ));
 
     // Cerrar notificación manualmente
     DOM.notifCloseBtn?.addEventListener('click', hideNotification);

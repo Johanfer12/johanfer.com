@@ -65,7 +65,7 @@ new Chart(document.getElementById('genresChart'), {
                 formatter: (value, ctx) => {
                     const total = ctx.dataset.data.reduce((acc, data) => acc + data, 0);
                     // En el anillo solo cabe el porcentaje; la cifra va en el tooltip.
-                    return `${Math.round((value * 100) / total)}%`;
+                    return total > 0 ? `${Math.round((value * 100) / total)}%` : '0%';
                 }
             }
         },
@@ -142,7 +142,7 @@ new Chart(document.getElementById('monthlyChart'), {
             backgroundColor: (ctx) => {
                 const { chart } = ctx;
                 const area = chart.chartArea;
-                if (!area || !chart.scales.y) return 'rgba(164, 124, 255, 0.2)';
+                if (!area || !chart.scales.y || !monthsValues.length) return 'rgba(164, 124, 255, 0.2)';
                 const peak = chart.scales.y.getPixelForValue(Math.max(...monthsValues));
                 const gradient = chart.ctx.createLinearGradient(0, peak, 0, area.bottom);
                 gradient.addColorStop(0, 'rgba(164, 124, 255, 0.55)');

@@ -4,6 +4,7 @@
 Description=Verificacion semanal de las copias de johanfer.com (descifrar y comprobar la mas reciente)
 After=network-online.target
 Wants=network-online.target
+RequiresMountsFor=/var/lib/johanfer-backup
 
 [Service]
 Type=oneshot

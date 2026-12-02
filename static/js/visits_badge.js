@@ -54,9 +54,9 @@
         }
     }
 
-    function start() {
+    function start(immediate = false) {
         stop();
-        refresh();
+        if (immediate) refresh();
         timer = setInterval(refresh, POLL_INTERVAL_MS);
     }
 
@@ -71,8 +71,10 @@
         // En una pestaña de fondo el sondeo solo gasta trabajo del servidor,
         // que aquí es una Raspberry con un worker.
         if (document.hidden) stop();
-        else start();
+        else start(true);
     });
 
-    if (!document.hidden) start();
+    // En la carga inicial la insignia ya viene pintada por el servidor en
+    // data-badge-count: esperar un intervalo antes de sondear de nuevo.
+    if (!document.hidden) start(false);
 })();

@@ -7,8 +7,10 @@
 # NO viene por apt). Escucha SOLO en 127.0.0.1: no debe quedar expuesto.
 #
 #   sudo mkdir -p /opt/qdrant /var/lib/qdrant/storage
-#   sudo curl -L -o /opt/qdrant/qdrant \
-#     https://github.com/qdrant/qdrant/releases/download/v1.15.4/qdrant-aarch64-unknown-linux-musl
+#   curl -fL -o /tmp/qdrant.tar.gz \
+#     https://github.com/qdrant/qdrant/releases/download/v1.15.4/qdrant-aarch64-unknown-linux-musl.tar.gz
+#   sudo tar -xzf /tmp/qdrant.tar.gz -C /opt/qdrant qdrant
+#   rm -f /tmp/qdrant.tar.gz
 #   sudo chmod +x /opt/qdrant/qdrant
 #   sudo chown -R johan:johan /var/lib/qdrant
 #   sudo systemctl enable --now qdrant

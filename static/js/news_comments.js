@@ -11,6 +11,15 @@
     const list = document.getElementById('news-comments-list');
     const sourceLink = document.getElementById('news-comments-source-link');
     const responseCache = new Map();
+    const MAX_CACHE_ENTRIES = 50;
+    const setCachedResponse = (url, payload) => {
+        if (responseCache.has(url)) responseCache.delete(url);
+        responseCache.set(url, payload);
+        if (responseCache.size > MAX_CACHE_ENTRIES) {
+            const oldestKey = responseCache.keys().next().value;
+            if (oldestKey !== undefined) responseCache.delete(oldestKey);
+        }
+    };
     const pendingRequests = new Map();
     const prefetchTimers = new Map();
     let opener = null;
@@ -422,7 +431,7 @@
                 if (!response.ok || payload.status !== 'success') {
                     throw new Error(payload.message || 'No se pudieron cargar los comentarios.');
                 }
-                responseCache.set(url, payload);
+                setCachedResponse(url, payload);
                 paintBadgesFor(url, totalOf(payload));
                 return payload;
             })
@@ -534,7 +543,10 @@
             }
         });
     });
-    flipObserver.observe(document.body, {
+    const observerTarget = document.getElementById('news-grid')
+        || document.getElementById('public-news-grid')
+        || document.body;
+    flipObserver.observe(observerTarget, {
         subtree: true,
         attributes: true,
         attributeFilter: ['class'],

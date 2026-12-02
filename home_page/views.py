@@ -55,10 +55,6 @@ PWA_PRECACHE_STATIC = (
     'js/pwa.js',
     'js/gyro_parallax.js',
     'js/background_motion.js',
-    'Img/library-icon.svg',
-    'Img/spotify-icon.svg',
-    'Img/watch-icon.svg',
-    'Img/news-icon.svg',
 )
 
 
@@ -576,14 +572,26 @@ def manifest_webmanifest(request):
     return response
 
 
+def _template_fingerprint(*names):
+    digest = hashlib.md5()
+    for name in names:
+        path = settings.BASE_DIR / 'templates' / name
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            pass
+    return digest.hexdigest()[:8]
+
+
 def service_worker(request):
     """El service worker se sirve desde la raíz para que su ámbito sea todo el
     sitio; bajo /static/ solo controlaría /static/."""
     precache = [static(path) for path in PWA_PRECACHE_STATIC]
     offline_url = reverse('home_page:offline')
-    # La versión cuelga de las URLs cacheadas: al cambiar el hash de un estático
-    # cambia el nombre de la caché y la anterior se descarta sola.
-    version = hashlib.md5('|'.join(precache + [offline_url]).encode()).hexdigest()[:12]
+    # La versión cuelga de las URLs cacheadas y del contenido de offline.html y
+    # sw.js: al cambiar cualquiera de ellos cambia CACHE_NAME y se limpia la vieja.
+    tpl_hash = _template_fingerprint('offline.html', 'sw.js')
+    version = hashlib.md5('|'.join(precache + [offline_url, tpl_hash]).encode()).hexdigest()[:12]
 
     response = render(request, 'sw.js', {
         'sw_version': version,

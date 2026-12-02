@@ -16,11 +16,11 @@
                 <div class="song-list deleted-song-list">
                     {% for song in deleted_songs %}
                         <div class="song-item">
-                            <a href="{{ song.song_url }}" target="_blank" class="album-link">
+                            <a href="{{ song.song_url }}" target="_blank" rel="noopener noreferrer" class="album-link">
                                 <img src="{{ song.album_cover }}" alt="{{ song.song_name }}" class="album-cover">
                             </a>
                             <div class="song-details">
-                                <a href="{{ song.song_url }}" target="_blank">
+                                <a href="{{ song.song_url }}" target="_blank" rel="noopener noreferrer">
                                     {{ song.song_name }}
                                     <span class="artist-name">{{ song.artist_name }}</span>
                                 </a>
@@ -29,7 +29,7 @@
                                 </div>
                             </div>
                             {% if song.preview_url %}
-                            <button class="play-button">
+                            <button type="button" class="play-button" aria-label="Reproducir vista previa de {{ song.song_name }}">
                                 <svg class="play-icon" viewBox="0 0 24 24">
                                     <path d="M8 5v14l11-7z"/>
                                 </svg>

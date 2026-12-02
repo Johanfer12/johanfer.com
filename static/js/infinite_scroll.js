@@ -28,7 +28,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const orden = new URLSearchParams(window.location.search).get('orden') || '';
     const scroll = window.createInfiniteScroll({
         container: bookContainer,
-        endpoint: '/bookshelf',
+        endpoint: '/bookshelf/',
         params: () => ({orden}),
         render: renderBooks,
         onLoaded: (data) => setTotalBooksLabel(data.total_books),

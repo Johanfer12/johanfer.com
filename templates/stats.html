@@ -48,11 +48,4 @@
     </script>
     <script defer src="{% static 'js/charts_common.js' %}"></script>
     <script defer src="{% static 'js/stats.js' %}"></script>
-    <script>
-        window.addEventListener('resize', function() {
-            Object.values(Chart.instances).forEach(chart => {
-                chart.resize();
-            });
-        });
-    </script>
 {% endblock %}

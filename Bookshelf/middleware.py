@@ -19,7 +19,10 @@ class HeadWithoutBodyMiddleware:
         response = self.get_response(request)
         if request.method == 'HEAD':
             if response.streaming:
+                old_stream = response.streaming_content
                 response.streaming_content = []
+                if hasattr(old_stream, 'close'):
+                    old_stream.close()
             else:
                 length = response.get('Content-Length')
                 response.content = b''

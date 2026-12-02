@@ -45,6 +45,11 @@ window.setupSearchModal = function ({ids, searchLabel, applySearch, countKey}) {
         if (!searchModal) {
             return;
         }
+        if (searchModal._closeTimer) {
+            clearTimeout(searchModal._closeTimer);
+            searchModal._closeTimer = null;
+        }
+        searchModal.classList.remove('modal-closing');
         searchModal.style.display = 'flex';
         if (searchInput) {
             searchInput.value = currentQuery;
@@ -56,6 +61,7 @@ window.setupSearchModal = function ({ids, searchLabel, applySearch, countKey}) {
     const closeModal = () => {
         if (searchModal) {
             searchModal.style.display = 'none';
+            searchBtn.focus();
         }
     };
 
