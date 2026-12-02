@@ -119,7 +119,7 @@ def _fondo_degradado(size):
             pixeles.append(tuple(int(round(a[i] + (b[i] - a[i]) * k)) for i in range(3)))
     grad = Image.new('RGB', (lado, lado))
     grad.putdata(pixeles)
-    return grad.resize((size, size), Image.BICUBIC).convert('RGBA')
+    return grad.resize((size, size), Image.Resampling.BICUBIC).convert('RGBA')
 
 
 def _mascara_circulo(size, cx, cy, r):
@@ -164,7 +164,7 @@ def draw_icon(size, scale=0.80, radius_ratio=0.22, detalle=True):
         union = Image.composite(Image.new('L', (S, S), 255), union, estrella)
 
     img.paste(Image.new('RGBA', (S, S), MOON + (255,)), (0, 0), union)
-    return img.resize((size, size), Image.LANCZOS)
+    return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 class Command(BaseCommand):

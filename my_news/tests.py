@@ -25,6 +25,7 @@ from .ai_providers import (
     _espera_por_cabeceras,
     _segundos_de_retry,
     _traducir_error_gemini,
+    _traducir_error_groq,
     cadena_de_proveedores,
     razonamiento_de,
 )
@@ -177,16 +178,17 @@ class AIRateLimiterTests(SimpleTestCase):
         GroqProvider._LIMITER = self.limiter
 
     def test_starting_limits_come_from_the_measured_free_plan(self):
-        """MODEL_LIMITS es solo el valor de arranque, y viene de una medida.
+        """MODEL_LIMITS es solo el valor de arranque, y viene del plan gratuito.
 
-        Septiembre de 2026, plan gratuito de Groq: gpt-oss-120b da 8.000 tokens
-        por minuto. Mientras no llegan cabeceras se les aplica SAFETY_FACTOR,
-        de ahi 6.000 y 22.
+        Plan gratuito de Groq (desde 14/12/2026): 10 RPM y 100 RPD por modelo,
+        con 8.000 TPM en gpt-oss-120b. Mientras no llegan cabeceras se les
+        aplica SAFETY_FACTOR, de ahi 6.000 y 7.
         """
         limiter = AIRateLimiter()
 
-        self.assertEqual(limiter.MODEL_LIMITS['openai/gpt-oss-120b'], {'tpm': 8_000, 'rpm': 30})
-        self.assertEqual(limiter.get_limits('openai/gpt-oss-120b'), (6_000, 22))
+        self.assertEqual(limiter.MODEL_LIMITS['openai/gpt-oss-120b'], {'tpm': 8_000, 'rpm': 10})
+        self.assertEqual(limiter.get_limits('openai/gpt-oss-120b'), (6_000, 7))
+        self.assertEqual(limiter.get_limits('otro-modelo-groq')[1], 7)
 
     def test_reset_header_duration_is_parsed(self):
         limiter = AIRateLimiter()
@@ -313,6 +315,25 @@ class AIRateLimiterTests(SimpleTestCase):
             _segundos_de_retry('Rate limit reached. Please try again in 10m46.271999999s.'),
             647,
         )
+
+    def test_groq_daily_rpd_429_is_classified_as_quota(self):
+        """Al agotar las 100 RPD de Groq, aunque no haya sufijo -day, es cuota diaria."""
+        limiter = AIRateLimiter()
+        limiter.update_from_headers({
+            'x-ratelimit-limit-requests': '100',
+            'x-ratelimit-remaining-requests': '0',
+            'x-ratelimit-reset-requests': '14m24s',
+        })
+        respuesta = Mock(
+            status_code=429,
+            text='Rate limit reached for model on requests per day (RPD): Limit 100, Used 100. Please try again in 14m24s.',
+            headers={},
+        )
+
+        err = _traducir_error_groq(respuesta, limiter)
+        self.assertEqual(err.kind, 'quota')
+        self.assertIn('del día', err.reason)
+        self.assertEqual(err.retry_seconds, 865)
 
 
 class ProveedorFalso:

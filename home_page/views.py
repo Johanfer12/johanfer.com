@@ -1,28 +1,26 @@
-from django.shortcuts import render, redirect
-from django.template.loader import render_to_string
-from django.http import JsonResponse
-from django.http import HttpResponse
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from urllib.parse import urlencode
+
+from django.conf import settings
 from django.contrib.auth.decorators import user_passes_test
-from Bookshelf.http_utils import LOGIN_URL, is_ajax, tanda
-from django.views.decorators.http import require_GET
-from .models import Book
-from .models import VisitLog
-from .bot_detection import labels as bot_labels
-from .middleware import confirm_js, get_client_ip, get_visitor_id, isp_label
-from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_POST
-from .visit_stats import badge_count, invalidate_badge, mark_seen, owner_signatures
-from django.db.models import Count, Max, Sum
-from django.db.models import F, Q
+from django.db.models import Count, F, Max, Q, Sum
+from django.http import HttpResponse, JsonResponse
+from django.shortcuts import redirect, render
+from django.template.loader import render_to_string
+from django.templatetags.static import static
 from django.urls import reverse
 from django.utils import timezone as dj_timezone
 from django.utils.safestring import mark_safe
-from django.templatetags.static import static
-from django.conf import settings
-import hashlib
-import json
-from datetime import datetime, timedelta, timezone
-from urllib.parse import urlencode
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_POST
+
+from Bookshelf.http_utils import LOGIN_URL, is_ajax, tanda
+from .bot_detection import labels as bot_labels
+from .middleware import confirm_js, get_client_ip, get_visitor_id, isp_label
+from .models import Book, VisitLog
+from .visit_stats import badge_count, invalidate_badge, mark_seen, owner_signatures
 
 # PWA: color de marca y estáticos que el service worker guarda al instalarse.
 PWA_THEME_COLOR = '#070715'
@@ -471,6 +469,7 @@ def visits_badge_state(request):
     return JsonResponse({'status': 'success', 'badge': badge_count()})
 
 
+@require_GET
 @visits_access_required
 def visits_rows(request):
     """Filas de un país, ya en JSON y por tandas.

@@ -1757,3 +1757,39 @@ class SecurityAndInputHardeningTests(TestCase):
         )
         self.assertIsNone(find_existing_book('1234', '/book/show/1234.Otro'))
 
+    def test_favicon_redirects_to_static_url(self):
+        response = self.client.get('/favicon.ico')
+        self.assertEqual(response.status_code, 301)
+        self.assertTrue(response['Location'].startswith('/static/'))
+        self.assertTrue(response['Location'].endswith('.ico'))
+
+    def test_visits_rows_rejects_post(self):
+        response = self.client.post(reverse('home_page:visits_rows'))
+        self.assertEqual(response.status_code, 405)
+
+    def test_backfill_visit_ip_data_flags_datacenter_isp(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from .middleware import VisitLogMiddleware
+
+        visit = VisitLog.objects.create(
+            ip_address='8.8.8.8',
+            country_code='CO',
+            path='/about/',
+            isp='',
+            city='',
+            bot_reason='',
+        )
+        with patch.object(
+            VisitLogMiddleware,
+            'lookup_ip_details',
+            return_value={'isp': 'Amazon Data Services', 'city': 'Bogota'},
+        ):
+            call_command('backfill_visit_ip_data', '--apply', '--pausa', '0', stdout=StringIO())
+
+        visit.refresh_from_db()
+        self.assertEqual(visit.isp, 'Amazon Data Services')
+        self.assertEqual(visit.city, 'Bogota')
+        self.assertIn('centro-de-datos', visit.bot_reason)
+
+

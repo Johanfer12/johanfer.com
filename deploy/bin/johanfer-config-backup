@@ -42,11 +42,14 @@ RUTAS=(
   /etc/modprobe.d
   /etc/default/zramswap
   /etc/sudoers.d
+  /etc/ssh/sshd_config
+  /etc/cron.d
   /etc/NetworkManager/system-connections
   /etc/hostname
   /etc/hosts
   /etc/fstab
   /usr/local/sbin
+  /usr/local/bin/update_bad_uri_blocklist.py
   /boot/firmware/config.txt
   /boot/firmware/cmdline.txt
 )

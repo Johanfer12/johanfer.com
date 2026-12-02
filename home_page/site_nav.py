@@ -7,6 +7,8 @@ vez, y la plantilla solo pinta.
 """
 from urllib.parse import parse_qs, urlparse
 
+from django.conf import settings
+
 from . import retos
 
 # Películas no tiene ruta propia: es /viendo/ con ?tipo=peliculas, la misma
@@ -106,7 +108,7 @@ def build(request):
         title = _SECTION_BY_KEY[section][0]
 
     return {
-        'title': title or 'Rincón de Johan',
+        'title': title or settings.SITE_NAME,
         'subtitle': subtitle,
         'back': back,
         'is_subpage': is_subpage,

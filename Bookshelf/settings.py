@@ -295,6 +295,11 @@ LOGGING = {
         },
     },
     'loggers': {
+        'Bookshelf': {
+            'handlers': ['console'],
+            'level': LOG_LEVEL,
+            'propagate': False,
+        },
         'home_page': {
             'handlers': ['console'],
             'level': LOG_LEVEL,
@@ -305,9 +310,29 @@ LOGGING = {
             'level': LOG_LEVEL,
             'propagate': False,
         },
+        'spotify': {
+            'handlers': ['console'],
+            'level': LOG_LEVEL,
+            'propagate': False,
+        },
         'watching': {
             'handlers': ['console'],
             'level': LOG_LEVEL,
+            'propagate': False,
+        },
+        'axes': {
+            'handlers': ['console'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'django.request': {
+            'handlers': ['console'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'django.security': {
+            'handlers': ['console'],
+            'level': 'WARNING',
             'propagate': False,
         },
     },

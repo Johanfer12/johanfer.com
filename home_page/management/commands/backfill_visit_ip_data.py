@@ -65,7 +65,9 @@ class Command(BaseCommand):
             failures = 0
             rows = VisitLog.objects.filter(ip_address=ip, country_code=code)
             if details['isp']:
-                rows.filter(isp='').update(isp=details['isp'])
+                empty_isp_ids = list(rows.filter(isp='').values_list('id', flat=True))
+                if empty_isp_ids:
+                    VisitLogMiddleware._store_isp_batch(empty_isp_ids, details['isp'])
             if details['city']:
                 rows.filter(city='').update(city=details['city'])
             filled += 1

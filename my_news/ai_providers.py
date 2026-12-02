@@ -6,17 +6,19 @@ feed pueda explicar. ``services.py`` solo arma el prompt y usa el resultado.
 
 Estado en septiembre de 2026, medido sobre el prompt real con 8 noticias:
 
-+---------------------------+---------+----------+--------+---------+
-| proveedor / modelo        | aciertos| latencia | tokens | limites |
-+---------------------------+---------+----------+--------+---------+
-| gemini-3.5-flash-lite     |   7/8   |  2,3 s   |  1.077 | 15 RPM / 500 RPD  |
-| groq openai/gpt-oss-120b  |   6/6   |  1,0 s   |  1.355 | 8.000 TPM / 1.000 RPD |
-+---------------------------+---------+----------+--------+---------+
++---------------------------+---------+----------+--------+-------------------------------+
+| proveedor / modelo        | aciertos| latencia | tokens | limites                       |
++---------------------------+---------+----------+--------+-------------------------------+
+| gemini-3.5-flash-lite     |   7/8   |  2,3 s   |  1.077 | 15 RPM / 500 RPD              |
+| groq openai/gpt-oss-120b  |   6/6   |  1,0 s   |  1.355 | 8.000 TPM / 10 RPM / 100 RPD* |
++---------------------------+---------+----------+--------+-------------------------------+
+(* Plan gratuito de Groq a partir del 14/12/2026: 10 RPM y 100 RPD por modelo.)
 
 Gemini va primero porque su cuello de botella (500 peticiones al dia, frente a
-las ~140 que se gastan) deja mas holgura que los 8.000 tokens por minuto de
-Groq, y porque su cliente ya estaba montado para los embeddings: cero
-dependencias nuevas, que en una Pi con 1 GB y 24 s de imports importa.
+las ~140 que se gastan) deja mucha mas holgura que los 10 RPM / 100 RPD y 8.000
+tokens por minuto de Groq, y porque su cliente ya estaba montado para los
+embeddings: cero dependencias nuevas, que en una Pi con 1 GB y 24 s de imports
+importa.
 
 Descartados y por que, para no volver a probarlos:
   - ``gemini-2.5-flash-lite``: 20 peticiones al dia. Inservible.
@@ -97,7 +99,7 @@ class AIRateLimiter:
     que se traduce en ``Deferred`` sin pasar por aqui.
     """
 
-    DEFAULT_RPM = 300
+    DEFAULT_RPM = 10
     DEFAULT_TPM = 500_000
     SAFETY_FACTOR = 0.75
     SAFE_RPM_CAP = 250
@@ -106,8 +108,9 @@ class AIRateLimiter:
         # Valores de arranque, solo para la primera peticion de cada proceso:
         # a partir de la primera respuesta mandan las cabeceras. Solo Groq las
         # usa; Gemini no pasa por aqui.
-        # Medidos en septiembre de 2026 con la cuenta en el plan gratuito.
-        'openai/gpt-oss-120b': {'tpm': 8_000, 'rpm': 30},
+        # Plan gratuito de Groq (desde 14/12/2026): 10 RPM y 100 RPD por modelo;
+        # TPM medido en septiembre de 2026 (8.000 TPM).
+        'openai/gpt-oss-120b': {'tpm': 8_000, 'rpm': 10},
     }
 
     def __init__(self):
@@ -693,12 +696,24 @@ def _traducir_error_groq(respuesta, limiter):
         ventana = limiter.tightest_tokens_window or limiter.tightest_requests_window
         nombres = {'minute': 'del minuto', 'hour': 'de la hora', 'day': 'del día'}
         detalle = nombres.get(ventana, '')
-        larga = espera is not None and espera > 600
+        texto_bajo = texto.lower()
+        es_diaria = (
+            ventana == 'day'
+            or 'per day' in texto_bajo
+            or '(rpd)' in texto_bajo
+            or '(tpd)' in texto_bajo
+        )
+        larga = es_diaria or (espera is not None and espera > 600)
+        if not detalle and es_diaria:
+            detalle = 'del día'
         if detalle:
             return AIProviderError('quota' if larga else 'rate_limit',
                                    f'Se agotó la cuota {detalle} de Groq.', texto, espera)
-        return AIProviderError('rate_limit', 'Groq está limitando las peticiones por ritmo.',
-                               texto, espera)
+        return AIProviderError(
+            'quota' if larga else 'rate_limit',
+            'Se agotó la cuota de Groq.' if larga else 'Groq está limitando las peticiones por ritmo.',
+            texto, espera,
+        )
     if codigo >= 500:
         return AIProviderError('error', 'Groq devolvió un error interno.', texto)
     return AIProviderError('error', 'Groq devolvió un error al generar el resumen.', texto)

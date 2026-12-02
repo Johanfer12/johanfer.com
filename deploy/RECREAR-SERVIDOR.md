@@ -60,8 +60,10 @@ detección de duplicados.
 
 ```bash
 sudo mkdir -p /opt/qdrant /var/lib/qdrant/storage
-sudo curl -L -o /opt/qdrant/qdrant \
-  https://github.com/qdrant/qdrant/releases/download/v1.15.4/qdrant-aarch64-unknown-linux-musl
+curl -fL -o /tmp/qdrant.tar.gz \
+  https://github.com/qdrant/qdrant/releases/download/v1.15.4/qdrant-aarch64-unknown-linux-musl.tar.gz
+sudo tar -xzf /tmp/qdrant.tar.gz -C /opt/qdrant qdrant
+rm -f /tmp/qdrant.tar.gz
 sudo chmod +x /opt/qdrant/qdrant
 sudo chown -R johan:johan /var/lib/qdrant
 # Antes, el tmpfs de los snapshots de deploy/fstab-tmpfs (ver 2.9): la unidad
@@ -105,10 +107,13 @@ El orden importa: los ficheros de `conf.d/` definen variables que usa el sitio.
 Sin ellos nginx no arranca con un `unknown variable`.
 
 ```bash
+sudo cp deploy/nginx/cloudflare /etc/nginx/cloudflare
 sudo cp deploy/nginx/conf.d/*.conf /etc/nginx/conf.d/
 sudo cp deploy/nginx/my_bookshelf.conf /etc/nginx/sites-available/my_bookshelf
 sudo ln -sf /etc/nginx/sites-available/my_bookshelf /etc/nginx/sites-enabled/
 
+# Añadir `include /etc/nginx/cloudflare;` dentro de http {} en /etc/nginx/nginx.conf
+# para que $remote_addr sea la IP real del visitante y no la de Cloudflare.
 # Los dos mapas tienen que existir aunque estén vacíos, o nginx falla al leerlos
 sudo touch /etc/nginx/blacklisted-ips.map /etc/nginx/bad_uri_map.conf
 
@@ -151,9 +156,15 @@ de Cloudflare, de modo que los escáneres de internet no llegan ni al handshake.
 ```bash
 sudo ufw allow 22/tcp comment 'SSH'
 sudo ufw allow from 192.168.1.0/24 to any port 80,443 proto tcp comment 'LAN'
-for cidr in $(curl -s https://www.cloudflare.com/ips-v4); do
+for cidr in $(curl -fsS https://www.cloudflare.com/ips-v4); do
   sudo ufw allow from "$cidr" to any port 80,443 proto tcp comment 'Cloudflare'
 done
+for cidr in $(curl -fsS https://www.cloudflare.com/ips-v6); do
+  sudo ufw allow from "$cidr" to any port 80,443 proto tcp comment 'Cloudflare'
+done
+# Cerrar 80/443 para cualquier otro origen (obligatorio si la política por defecto es ALLOW)
+sudo ufw deny 80/tcp
+sudo ufw deny 443/tcp
 sudo ufw enable && sudo ufw status numbered
 ```
 
@@ -305,7 +316,7 @@ Convendría respaldar esos tres scripts junto con el `.env`.
 systemctl is-active qdrant my_bookshelf nginx fail2ban
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/noticias/   # 200
 curl -s -o /dev/null -w '%{http_code}\n' https://johanfer.com/noticias/    # 200
-systemctl list-timers 'johanfer-*' --no-legend | wc -l                     # 6 (3 tareas + 3 backups)
+systemctl list-timers 'johanfer-*' --no-legend | wc -l                     # 7 (3 tareas + 3 backups + 1 mantenimiento)
 python manage.py shell -c "from my_news.models import News; print(News.objects.count())"
 ```
 

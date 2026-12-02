@@ -19,7 +19,6 @@ MONTH_NAMES = (
 )
 
 TOP_PLAYLIST_ID = '1sZ3u7s7hpzjTc9I5BgwEb'
-TOP_PLAYLIST_URL = f'https://open.spotify.com/playlist/{TOP_PLAYLIST_ID}'
 TOP_PLAYLIST_EMBED_URL = f'https://open.spotify.com/embed/playlist/{TOP_PLAYLIST_ID}?utm_source=generator&theme=0'
 
 
@@ -27,7 +26,6 @@ TOP_PLAYLIST_EMBED_URL = f'https://open.spotify.com/embed/playlist/{TOP_PLAYLIST
 # (requiere plan de pago); las vistas muestran la última información guardada.
 def spotify_dashboard(request):
     context = {
-        'spotify_playlist_url': TOP_PLAYLIST_URL,
         'spotify_playlist_embed_url': TOP_PLAYLIST_EMBED_URL,
         'spotify_playlist_title': 'Mis Top Canciones',
     }
