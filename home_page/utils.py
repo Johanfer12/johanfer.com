@@ -47,6 +47,8 @@ def convert_to_webp(source, destination_path):
             ) as tmp:
                 tmp_path = tmp.name
                 img.save(tmp, 'WEBP')
+        # El temporal se crea con 0600. Nginx necesita leer la imagen publicada.
+        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, destination_path)
         tmp_path = None
     finally:
