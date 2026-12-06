@@ -270,6 +270,54 @@ class TmdbNamespaceAndPosterSafetyTests(TestCase):
         self.assertEqual(ep.title, 'Otra Serie Real')
         self.assertEqual(ep.year, 2024)
 
+    def test_anime_films_use_movie_identity_and_explicit_watch_dates(self):
+        original_date = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        original = WatchedItem.objects.create(
+            dedup_key='movie:500', source='trakt', media_type='movie',
+            title='Existing Film', tmdb_id=500, watched_at=original_date,
+        )
+        WatchedItem.objects.create(
+            dedup_key='show:500:s01e16', source='simkl', media_type='episode',
+            title='Duplicated Film', tmdb_id=500, simkl_id=99990,
+            season=1, episode=16, watched_at=original_date,
+        )
+        def anime_film(tmdb_id, simkl_id, first_watched_at):
+            return {
+                'show': {'title': f'Film {tmdb_id}', 'ids': {'simkl': simkl_id, 'tmdb': str(tmdb_id)}},
+                'anime_type': 'movie',
+                'status': 'watching',
+                'total_episodes_count': 3,
+                'last_watched_at': '2026-09-12T10:00:00Z',
+                'seasons': [{'number': 1, 'episodes': [
+                    {'number': 1, 'watched_at': first_watched_at, 'tvdb': {'season': 0, 'episode': 16}},
+                    {'number': 2, 'watched_at': '2026-09-12T10:00:00Z'},
+                ]}],
+            }
+        payload = {'anime': [
+            anime_film(500, 99990, '2026-09-10T10:00:00Z'),
+            anime_film(501, 99991, '2026-09-11T10:00:00Z'),
+            anime_film(502, 99992, None),
+        ]}
+
+        with (
+            patch('watching.utils.simkl.fetch_activities', return_value={'all': '2026-09-13T00:00:00Z'}),
+            patch('watching.utils.simkl.fetch_all_items', return_value=payload),
+            patch('watching.utils.simkl.fetch_episodes') as fetch_episodes,
+            patch('watching.utils._get_tmdb_metadata', return_value={}) as metadata,
+        ):
+            self.assertEqual(refresh_watching_from_simkl(full=True), 1)
+
+        fetch_episodes.assert_not_called()
+        self.assertEqual(metadata.call_args.args[1:3], ('movie', 501))
+        original.refresh_from_db()
+        self.assertEqual(original.watched_at, original_date)
+        self.assertEqual(WatchedItem.objects.count(), 2)
+        film = WatchedItem.objects.get(dedup_key='movie:501')
+        self.assertEqual(film.watched_at, datetime(2026, 9, 11, 10, tzinfo=timezone.utc))
+        self.assertIsNone(film.episode)
+        self.assertEqual(film.part_title, '')
+        self.assertEqual(film.detail_url, 'https://simkl.com/anime/99991/')
+
     def test_part_poster_name_strips_traversal_characters(self):
         row = WatchedItem(tmdb_id=42, part_poster='../../etc\\passwd')
         self.assertEqual(row.part_poster_name, 'show_42_etcpasswd.webp')

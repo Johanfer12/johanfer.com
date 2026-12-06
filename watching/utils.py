@@ -325,10 +325,10 @@ def _detail_url(media_type, ids, is_anime=False):
     simkl_id = ids.get('simkl')
     if not simkl_id:
         return ''
-    if media_type == 'movie':
-        kind = 'movies'
+    if is_anime:
+        kind = 'anime'
     else:
-        kind = 'anime' if is_anime else 'tv'
+        kind = 'movies' if media_type == 'movie' else 'tv'
     return f"https://simkl.com/{kind}/{simkl_id}/{slug}/" if slug else f"https://simkl.com/{kind}/{simkl_id}/"
 
 
@@ -347,6 +347,14 @@ def _work_rows(item, media_type, episode_index):
     """
     if media_type == 'movie':
         watched_at = _parse_stamp(item.get('last_watched_at'))
+        if item.get('anime_type') == 'movie' and item.get('show'):
+            # Simkl puede agrupar futuras entregas en esta ficha. El ID de TMDB
+            # corresponde a la primera película; su marca explícita da la fecha.
+            watched_at = next((
+                _parse_stamp(episode.get('watched_at'))
+                for season in item.get('seasons') or [] if season.get('number') == 1
+                for episode in season.get('episodes') or [] if episode.get('number') == 1
+            ), None)
         return [(None, None, watched_at, '')] if watched_at else []
 
     rows = []
@@ -426,15 +434,16 @@ def _prepare_sync_items(payload):
         stable_ids.setdefault(sid, set()).add(tid)
     anime_mappings = _series_anime_mappings()
 
-    for group_key, media_type, is_anime in SIMKL_GROUPS:
+    for group_key, group_media_type, is_anime in SIMKL_GROUPS:
         for item in payload.get(group_key) or []:
             media = item.get('show') or item.get('movie') or {}
             ids = media.get('ids') or {}
             # Algunas integraciones devuelven anime dentro de shows.
-            item_is_anime = media_type == 'episode' and (
+            item_is_anime = group_media_type == 'episode' and (
                 is_anime or bool(item.get('anime_type') or item.get('mapped_tvdb_seasons'))
                 or any(ids.get(key) for key in ('mal', 'anilist', 'anidb', 'kitsu'))
             )
+            media_type = 'movie' if item_is_anime and item.get('anime_type') == 'movie' else group_media_type
             tmdb_type = 'movie' if media_type == 'movie' else 'tv'
 
             previous = stable_ids.get(ids.get('simkl'), set()) if media_type == 'episode' else set()
@@ -560,7 +569,9 @@ def _apply_sync_items(prepared, skipped, state, stamp, full, date_from):
         known_title, known_year = known_works.get((media_type, tmdb_id), (None, None))
         # El arco solo tiene sentido en anime: una serie normal es una sola ficha en
         # Simkl, y su carátula de Simkl no debe reemplazar a la de TMDB.
-        part = ((media.get('title') or '').strip(), media.get('poster') or '') if item_is_anime and not mismatched else ('', '')
+        part = ('', '')
+        if media_type == 'episode' and item_is_anime and not mismatched:
+            part = ((media.get('title') or '').strip(), media.get('poster') or '')
 
         for season, episode, watched_at, episode_title in rows:
             dedup_key = WatchedItem.build_dedup_key(media_type, tmdb_id, season, episode)
