@@ -1,6 +1,6 @@
 # Mi Bitácora: Libros, Series, Noticias y Música en Django
 
-Este proyecto Django incluye cuatro aplicaciones principales: una biblioteca que se sincroniza con la lista de lectura de Goodreads vía RSS, una sección de series y películas que se sincroniza con el historial de Simkl, una aplicación de noticias que recopila artículos de fuentes RSS con procesamiento IA, y una aplicación que muestra datos archivados de Spotify.
+Este proyecto Django incluye cuatro aplicaciones principales: una biblioteca que se sincroniza con la actividad pública de Goodreads, una sección de series y películas que se sincroniza con el historial de Simkl, una aplicación de noticias que recopila artículos de fuentes RSS con procesamiento IA, y una aplicación que muestra datos archivados de Spotify.
 
 ![Portada del dashboard con los accesos a Mis Libros, Mi Música, Mi TV y Noticias](screenshots/home.webp)
 
@@ -8,28 +8,22 @@ Este proyecto Django incluye cuatro aplicaciones principales: una biblioteca que
 
 ## Aplicación de Libros
 
-Esta aplicación sincroniza la lista de lectura de Goodreads a través de su feed RSS oficial y la almacena en una base de datos, incluyendo procesamiento de imágenes y seguimiento de cambios.
+La biblioteca conserva el historial local e incorpora las lecturas recientes del perfil público de Goodreads sin cookies.
 
 ![Biblioteca en /bookshelf/: rejilla de portadas con el listón "Leyendo" en el libro en curso](screenshots/bookshelf.webp)
 
 ### Características
 
-- Sincronización vía RSS de Goodreads:
-  - Extrae datos completos: título, autor, portada, calificaciones, fecha de lectura, enlaces, descripción, ISBN, páginas y año de publicación.
-  - Pagina el feed RSS automáticamente para cargas iniciales grandes.
-  - Evita duplicados identificando los libros por su ID de Goodreads.
-  - No requiere cookies de sesión ni scraping de HTML.
-  - Lee también la estantería `currently-reading`: el libro en curso aparece primero en la biblioteca con un listón diagonal "Leyendo", sin calificación ni fecha hasta terminarlo.
+- El perfil indica qué libros llevan el listón «Leyendo». El enlace público a *Year in Books* permite comprobar cuáles se terminaron.
+- La primera vez que un libro aparece como terminado se guarda el día de detección en Bogotá. Si Goodreads tarda en actualizar el resumen, esa fecha puede ser posterior a la lectura real. Salir de «Leyendo» por sí solo no cuenta como terminar.
+- Se identifican las ediciones por su ID. Se conservan las fechas, notas y metadatos existentes. De las nuevas se obtienen título, autor, enlace y portada. El resumen anual no proporciona la puntuación personal de cada libro.
+- Esta sincronización incremental requiere un perfil público y un resumen anual visible. No sirve para reconstruir fechas históricas en una base vacía. Si falla la lectura de las páginas, el comando devuelve un error y mantiene los datos.
 
 - Procesamiento avanzado de imágenes:
   - Modifica los enlaces de portadas para obtener la máxima resolución disponible (700px).
   - Convierte automáticamente las imágenes JPG a formato WebP para optimizar almacenamiento y rendimiento.
   - Redimensiona las portadas a un tamaño óptimo (300x450) conservando la calidad.
   - Organiza las imágenes por ID en la carpeta `media/Covers`.
-
-- Seguimiento de cambios:
-  - Registra libros eliminados de la lista de lectura para análisis histórico.
-  - Mantiene metadatos completos de los libros incluso después de eliminarlos.
 
 ### Estadísticas de lectura
 
@@ -181,7 +175,7 @@ poetry install
 poetry run python manage.py migrate
 ```
 
-4. Para actualizar los libros desde el RSS de Goodreads manualmente:
+4. Para actualizar los libros desde el perfil público de Goodreads manualmente:
 
 ```
 poetry run python manage.py shell -c "from home_page.utils import refresh_books_data; refresh_books_data()"
@@ -209,11 +203,10 @@ VISITS_ALLOW_LOCAL_WITHOUT_LOGIN=true
 La excepción solo se aplica cuando ambas variables están activas. En producción,
 mantén `DEBUG=false`; los usuarios seguirán necesitando una cuenta de superusuario.
 
-Para la sincronización de libros con Goodreads (vía RSS, sin cookies):
+Para la sincronización de libros con Goodreads (sin cookies):
 
 ```
-GOODREADS_RSS_URL=https://www.goodreads.com/review/list_rss/27786474?shelf=read
-GOODREADS_RSS_PER_PAGE=200
+GOODREADS_USER_ID=27786474-johan-gonzalez
 ```
 
 Para la sección de series y películas (Simkl + TMDB):
@@ -240,7 +233,7 @@ en `deploy/systemd/`. Cada uno ejecuta un comando de gestión que también se
 puede correr a mano:
 
 ```
-python manage.py update_books      # Goodreads (RSS)
+python manage.py update_books      # Goodreads (perfil público)
 python manage.py update_watching   # Simkl y TMDB
 python manage.py update_news       # Feeds RSS, IA y detección de duplicados
 ```
@@ -254,7 +247,7 @@ systemctl list-timers 'johanfer-*'
 
 Las tareas se ejecutan automáticamente en segundo plano según su programación:
 
-- **Libros**: Se actualizan una vez al día (00:00) leyendo el feed RSS de Goodreads.
+- **Libros**: Se actualizan una vez al día (00:00) consultando el perfil y el resumen anual de Goodreads.
 - **Series y películas**: Se actualizan una vez al día (00:30) desde la API de Simkl.
 - **Noticias**: Se actualizan cada 30 minutos dentro de la franja `08:00`–`22:00` (hora del servidor), para no trabajar de madrugada.
 
@@ -265,7 +258,7 @@ En desarrollo local basta con ejecutar los comandos a mano.
 1. Asegúrate de tener un entorno virtual activado y las dependencias instaladas.
 2. La sincronización corre automáticamente cada medianoche, o puedes lanzarla manualmente:
    `python manage.py update_books`
-3. Los datos se leen del feed RSS de Goodreads y se almacenan en la base de datos.
+3. Los datos se leen del perfil y del resumen anual de Goodreads y se almacenan en la base de datos.
 4. Las portadas de los libros se guardarán en la carpeta `media/Covers`.
 5. En `/bookshelf/stats/` están los gráficos de lectura (libros por año, estrellas y páginas).
 

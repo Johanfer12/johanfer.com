@@ -32,10 +32,10 @@
                 <div class="book-modal-metadata">
                     <div>
                         <p><strong>Autor:</strong> {{ book.author }}</p>
-                        {% if not book.is_reading %}
+                        {% if not book.is_reading and book.my_rating %}
                         <p><strong>Mi calificación:</strong> {{ book.my_rating|rating_stars:5 }}</p>
                         {% endif %}
-                        <p><strong>Calificación general:</strong> {{ book.public_rating|rating_stars:5 }}</p>
+                        {% if book.public_rating %}<p><strong>Calificación general:</strong> {{ book.public_rating|rating_stars:5 }}</p>{% endif %}
                     </div>
                     <div>
                         {% if book.num_pages %}
@@ -44,18 +44,20 @@
                         {% if book.published_year %}
                             <p><strong>Publicado:</strong> {{ book.published_year }}</p>
                         {% endif %}
-                        {% if not book.is_reading %}
+                        {% if not book.is_reading and book.date_read %}
                             <p><strong>Leído el:</strong> {{ book.date_read|date:"d/m/Y" }}</p>
                         {% endif %}
                     </div>
                 </div>
 
+                {% if book.description %}
                 <div class="book-description">
                     <div class="book-description-scroll" tabindex="0" role="region" aria-label="Descripción">
                         <strong>Descripción</strong><br><br>
                         {{ book.description|sanitize }}
                     </div>
                 </div>
+                {% endif %}
             </div>
         </div>
     </div>

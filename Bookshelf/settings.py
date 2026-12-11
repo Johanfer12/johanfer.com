@@ -272,9 +272,8 @@ SIMKL_ACCESS_TOKEN = os.getenv('SIMKL_ACCESS_TOKEN')
 # TMDB (pósters; API key gratuita en https://www.themoviedb.org/settings/api)
 TMDB_API_KEY = os.getenv('TMDB_API_KEY')
 
-# Goodreads (sincronización vía RSS)
-GOODREADS_RSS_URL = os.getenv('GOODREADS_RSS_URL', 'https://www.goodreads.com/review/list_rss/27786474?shelf=read')
-GOODREADS_RSS_PER_PAGE = int(os.getenv('GOODREADS_RSS_PER_PAGE', 200))
+# Perfil público de Goodreads (sin sesión).
+GOODREADS_USER_ID = os.getenv('GOODREADS_USER_ID') or '27786474-johan-gonzalez'
 
 # Logging
 LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')

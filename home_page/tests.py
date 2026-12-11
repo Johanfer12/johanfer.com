@@ -19,7 +19,7 @@ from django.urls import reverse
 
 from . import views
 from .models import Book, OwnerSignature, VisitLog
-from .utils import build_shelf_url, download_as_webp, sync_currently_reading
+from .utils import download_as_webp, refresh_books_data
 from .visit_stats import badge_count
 
 # Las visitas con IP pública preguntan el operador a ipwho.is en un hilo (y el
@@ -43,95 +43,82 @@ def tearDownModule():
         p.stop()
 
 
-READING_ENTRY = {
-    'book_id': '777',
-    'title': 'Proyecto Hail Mary',
-    'author_name': 'Andy Weir',
-    'average_rating': '4.5',
-    'book_description': 'Un hombre despierta solo en una nave.',
-    'num_pages': '496',
-    'book_published': '2021',
-    'link': 'https://www.goodreads.com/review/show/777',
-}
+@override_settings(GOODREADS_USER_ID="77-persona")
+class PublicReadingTests(TestCase):
+    def sync(self, current, finished):
+        from bs4 import BeautifulSoup
 
-
-class CurrentlyReadingSyncTests(TestCase):
-    def test_build_shelf_url_swaps_shelf_param(self):
-        url = build_shelf_url('https://www.goodreads.com/review/list_rss/1?shelf=read', 'currently-reading')
-
-        self.assertIn('shelf=currently-reading', url)
-        self.assertNotIn('shelf=read&', url + '&')
-
-    @patch('home_page.utils.fetch_feed_with_timeout')
-    def test_creates_reading_book_without_date_or_rating(self, mock_fetch):
-        mock_fetch.return_value = SimpleNamespace(entries=[READING_ENTRY])
-
-        reading_ids = sync_currently_reading('https://example.com/rss?shelf=read', '/tmp')
-
-        self.assertEqual(len(reading_ids), 1)
-        book = Book.objects.get(id=reading_ids[0])
-        self.assertTrue(book.is_reading)
-        self.assertIsNone(book.date_read)
-        self.assertEqual(book.my_rating, 0)
-
-        # Segunda corrida: actualiza el mismo libro, no duplica
-        reading_ids_again = sync_currently_reading('https://example.com/rss?shelf=read', '/tmp')
-        self.assertEqual(reading_ids, reading_ids_again)
-        self.assertEqual(Book.objects.count(), 1)
-
-
-READ_ENTRY = {
-    'book_id': '888',
-    'title': 'El nombre del viento',
-    'author_name': 'Patrick Rothfuss',
-    'average_rating': '4.5',
-    'user_rating': '5',
-    'user_read_at': 'Mon, 12 Jan 2026 10:00:00 -0800',
-    'user_date_added': 'Sat, 03 Jan 2026 09:30:00 -0800',
-    'book_description': '<p>Una <b>historia</b> <script>x</script></p>',
-    'num_pages': '662',
-    'book_published': '2007',
-}
-
-
-class RssBookWritesTests(TestCase):
-    """Un libro que no cambió en Goodreads no debe volver a escribirse."""
-
-    def _refresh(self, entries):
-        from .utils import refresh_books_data
-
-        with patch('home_page.utils.sync_currently_reading', return_value=None), \
-                patch('home_page.utils.fetch_goodreads_rss_entries', return_value=entries):
+        rows = ''.join(
+            f'<div class="Updates"><div class="firstcol"><img src="https://i.gr-assets.com/{i}.jpg"></div>'
+            f'<a class="bookTitle" href="/book/show/{i}-title">Libro {i}</a>'
+            '<a class="authorName">Autor</a></div>' for i in current
+        )
+        profile = (
+            f'<div id="shelves"><a href="/review/list/77?shelf=currently-reading">({len(current)})</a></div>'
+            f'<div id="currentlyReadingReviews">{rows}</div>'
+            '<a href="https://www.goodreads.com/user/year_in_books/2026/77">Resumen</a>'
+        )
+        covers = ''.join(
+            f'<a href="/book/show/{i}.title"><img alt="Libro {i} by Autor" '
+            f'src="https://i.gr-assets.com/{i}.jpg"></a>' for i in finished
+        )
+        pages = [BeautifulSoup(html, 'html.parser') for html in
+                 (profile, f'<div class="bookCovers">{covers}</div>')]
+        with patch('home_page.utils._goodreads_page', side_effect=pages), patch('home_page.utils.download_as_webp'):
             refresh_books_data()
 
-    def test_unchanged_read_book_is_not_saved(self):
-        self._refresh([READ_ENTRY])
-        book = Book.objects.get(goodreads_id='888')
-        self.assertEqual(book.date_read, date(2026, 1, 12))
-        self.assertEqual(book.my_rating, 5)
-
-        # Sin cambios: ni una escritura, aunque haya HTML que sanear y fechas
-        # en otra zona horaria que comparar.
+    def test_transition_uses_local_detection_date_once(self):
+        self.sync([2], [1])
+        book = Book.objects.get(goodreads_id='2')
+        self.assertTrue(book.is_reading)
+        self.assertIsNone(book.date_read)
+        with patch('home_page.utils.timezone.localdate', return_value=date(2026, 12, 11)):
+            self.sync([3], [1, 2])
+        book.refresh_from_db()
+        self.assertFalse(book.is_reading)
+        self.assertEqual(book.date_read, date(2026, 12, 11))
+        self.assertEqual(Book.objects.count(), 3)
         with patch.object(Book, 'save', autospec=True) as save:
-            self._refresh([READ_ENTRY])
+            self.sync([3], [1, 2])
         save.assert_not_called()
 
-    def test_changed_field_saves_only_that_field(self):
-        self._refresh([READ_ENTRY])
+    def test_reading_wins_during_overlap(self):
+        self.sync([2], [1, 2])
+        self.assertTrue(Book.objects.filter(goodreads_id='2', is_reading=True, date_read=None).exists())
+        response = self.client.get('/bookshelf/')
+        self.assertNotContains(response, 'Mi calificación:')
+        self.assertNotContains(response, 'Calificación general:')
+        self.assertNotContains(response, 'Descripción</strong>')
 
-        with patch.object(Book, 'save', autospec=True) as save:
-            self._refresh([{**READ_ENTRY, 'average_rating': '4.6'}])
-        save.assert_called_once()
-        self.assertEqual(save.call_args.kwargs, {'update_fields': ['public_rating']})
+    def test_disappearance_is_not_completion(self):
+        self.sync([2], [1])
+        self.sync([], [1])
+        book = Book.objects.get(goodreads_id='2')
+        self.assertFalse(book.is_reading)
+        self.assertIsNone(book.date_read)
+        self.sync([], [1, 2])
+        book.refresh_from_db()
+        self.assertEqual(book.date_read, dj_timezone.localdate())
 
-    @patch('home_page.utils.fetch_feed_with_timeout')
-    def test_unchanged_reading_book_is_not_saved(self, mock_fetch):
-        mock_fetch.return_value = SimpleNamespace(entries=[READING_ENTRY])
-        sync_currently_reading('https://example.com/rss?shelf=read', '/tmp')
+    def test_preserves_history_and_ignores_older_gaps(self):
+        self.sync([], [2])
+        Book.objects.update(date_read=date(2026, 1, 1), my_rating=5)
+        self.sync([], [1, 2, 3])
+        self.assertFalse(Book.objects.filter(goodreads_id='1').exists())
+        self.assertTrue(Book.objects.filter(goodreads_id='2', my_rating=5, date_read=date(2026, 1, 1)).exists())
+        self.assertTrue(Book.objects.filter(goodreads_id='3', date_read=dj_timezone.localdate()).exists())
 
-        with patch.object(Book, 'save', autospec=True) as save:
-            sync_currently_reading('https://example.com/rss?shelf=read', '/tmp')
-        save.assert_not_called()
+    def test_invalid_pages_preserve_reading_and_report_failure(self):
+        from bs4 import BeautifulSoup
+        from .tasks import update_books_cron
+
+        self.sync([2], [1])
+        with self.assertRaises(ValueError):
+            self.sync([], [])
+        with patch('home_page.utils._goodreads_page', return_value=BeautifulSoup('Sign in', 'html.parser')):
+            with self.assertLogs('home_page.tasks', level='ERROR'):
+                self.assertFalse(update_books_cron())
+        self.assertTrue(Book.objects.get(goodreads_id='2').is_reading)
 
 
 class BookshelfReadingViewTests(TestCase):

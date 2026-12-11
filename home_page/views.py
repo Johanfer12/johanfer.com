@@ -163,7 +163,7 @@ def stats(request):
     }
     stars_values = [rating_counts.get(i, 0) for i in range(1, 6)]
 
-    # Paginas leidas por año, usando el dato que entrega el RSS de Goodreads.
+    # Páginas leídas por año cuando se conoce la extensión.
     pages_per_year = (
         books.exclude(num_pages__isnull=True)
         .values('date_read__year')
