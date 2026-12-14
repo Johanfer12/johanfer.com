@@ -17,17 +17,22 @@ class FeedSourceForm(forms.ModelForm):
     class Meta:
         model = FeedSource
         fields = (
-            "name", "url", "active", "deep_search", "translate_titles",
-            "similarity_threshold",
+            "name", "url", "active", "show_public", "deep_search",
+            "translate_titles", "similarity_threshold",
         )
         labels = {
             "name": "Nombre",
             "url": "Dirección del feed RSS",
             "active": "Fuente activa",
+            "show_public": "Mostrar en las noticias públicas",
             "deep_search": "Leer el artículo completo",
             "translate_titles": "Traducir titulares con IA",
         }
         help_texts = {
+            "show_public": (
+                "Desmarcada, sus noticias siguen llegando a tu feed pero los "
+                "visitantes no las ven en /noticias/."
+            ),
             "translate_titles": (
                 "Solo para fuentes en otro idioma. La IA devuelve el titular en "
                 "español junto con el resumen; el original se conserva."
