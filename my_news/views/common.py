@@ -80,8 +80,11 @@ def _day_bounds_local(target_date=None):
 
 
 def _public_news_filter():
-    """Noticias aptas para visitantes, sin aplicar borrados personales."""
-    return News.visible.editorial_filter()
+    """Noticias aptas para visitantes, sin aplicar borrados personales.
+
+    Las fuentes con `show_public` desmarcado solo se ven en el feed privado.
+    """
+    return News.visible.editorial_filter() & Q(source__show_public=True)
 
 
 def _public_news_queryset():

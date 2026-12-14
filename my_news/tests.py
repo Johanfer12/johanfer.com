@@ -928,6 +928,49 @@ class NewsFeedOrderingTests(TestCase):
         self.assertEqual(response.context['public_news_date'], latest_date.strftime('%d/%m/%Y'))
         self.assertEqual(response.context['public_storage_key'], f'public-news-hidden:{latest_date.isoformat()}')
 
+    def test_public_news_view_hides_sources_not_marked_public(self):
+        hidden_source = FeedSource.objects.create(
+            name='Solo privada',
+            url='https://example.com/hidden.xml',
+            show_public=False,
+        )
+        latest_time = timezone.now()
+        visible_time = latest_time - timedelta(days=1)
+        hidden = News.objects.create(
+            title='hidden source news',
+            description='No debe salir en la vista publica',
+            link='https://example.com/hidden-news',
+            published_date=latest_time,
+            source=hidden_source,
+            guid=f'hidden-{uuid.uuid4().hex}',
+            is_ai_processed=True,
+        )
+        visible = News.objects.create(
+            title='visible source news',
+            description='Si sale en la vista publica',
+            link='https://example.com/visible-news',
+            published_date=visible_time,
+            source=self.source,
+            guid=f'visible-{uuid.uuid4().hex}',
+            is_ai_processed=True,
+        )
+        News.objects.filter(pk=hidden.pk).update(created_at=latest_time)
+        News.objects.filter(pk=visible.pk).update(created_at=visible_time)
+
+        response = self.client.get(reverse('my_news:news_list'))
+
+        # La jornada pública la marca la última noticia de una fuente
+        # visible: la de la fuente oculta, más nueva, no la desplaza.
+        self.assertEqual(list(response.context['object_list']), [visible])
+        self.assertNotContains(response, 'hidden source news')
+
+        comments = self.client.get(reverse('my_news:news_comments', args=[hidden.pk]))
+        self.assertEqual(comments.status_code, 404)
+
+        self.client.force_login(self.superuser)
+        response = self.client.get(reverse('my_news:news_list'))
+        self.assertContains(response, 'hidden source news')
+
     def test_public_news_view_applies_editorial_filters_and_uses_latest_created_day(self):
         latest_time = timezone.now()
         publishable_time = latest_time - timedelta(days=1)

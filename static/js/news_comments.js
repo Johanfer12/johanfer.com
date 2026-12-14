@@ -47,6 +47,7 @@
     };
 
     const replyLabel = (count) => `${count} ${count === 1 ? 'respuesta' : 'respuestas'}`;
+    const threadLabel = (count) => (count === 1 ? 'su respuesta' : `sus ${count} respuestas`);
 
     // Mensaje de texto plano (vacío o error): quita la pastilla de carga, que
     // es lo único que mete nodos hijos en el status.
@@ -269,7 +270,7 @@
                 toggle.className = 'news-comment-thread-toggle';
                 toggle.dataset.commentId = comment.id;
                 toggle.setAttribute('aria-expanded', 'true');
-                toggle.title = `Ocultar ${replyLabel(replyCount)}`;
+                toggle.title = `Plegar el comentario y ${threadLabel(replyCount)}`;
                 toggle.setAttribute('aria-label', toggle.title);
                 toggle.innerHTML = `
                     <svg class="news-comment-thread-chevron" viewBox="0 0 24 24" aria-hidden="true">
@@ -348,8 +349,12 @@
         const willExpand = button.getAttribute('aria-expanded') !== 'true';
         button.setAttribute('aria-expanded', String(willExpand));
         button.closest('.news-comment')?.classList.toggle('is-collapsed', !willExpand);
-        const label = replyLabel(Number(button.dataset.replyCount) || 0);
-        button.title = willExpand ? `Ocultar ${label}` : `Mostrar ${label}`;
+        const label = threadLabel(Number(button.dataset.replyCount) || 0);
+        // Plegado, el propio comentario se queda en su cabecera (usuario,
+        // fecha y votos): el CSS esconde el cuerpo y los adjuntos.
+        button.title = willExpand
+            ? `Plegar el comentario y ${label}`
+            : `Desplegar el comentario y ${label}`;
         button.setAttribute('aria-label', button.title);
 
         const items = [...list.querySelectorAll('.news-comment')];

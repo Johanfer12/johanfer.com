@@ -14,10 +14,10 @@ class FeedSourceAdminForm(forms.ModelForm):
 @admin.register(FeedSource)
 class FeedSourceAdmin(admin.ModelAdmin):
     form = FeedSourceAdminForm
-    list_display = ('name', 'url', 'active', 'last_fetch', 'deep_search', 'translate_titles', 'similarity_threshold')
-    list_filter = ('active', 'deep_search', 'translate_titles')
+    list_display = ('name', 'url', 'active', 'last_fetch', 'deep_search', 'translate_titles', 'show_public', 'similarity_threshold')
+    list_filter = ('active', 'deep_search', 'translate_titles', 'show_public')
     search_fields = ('name', 'url')
-    list_editable = ('active', 'deep_search', 'translate_titles')
+    list_editable = ('active', 'deep_search', 'translate_titles', 'show_public')
 
 @admin.register(News)
 class NewsAdmin(admin.ModelAdmin):

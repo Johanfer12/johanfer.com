@@ -711,6 +711,16 @@ body.comments-modal-open {
     display: none;
 }
 
+/* Hilo plegado: el comentario padre también se recoge y deja solo la línea
+   del usuario, para poder saltar hilos largos de un vistazo. */
+.news-comment.is-collapsed {
+    padding-bottom: 9px;
+}
+
+.news-comment.is-collapsed > :not(.news-comment-header) {
+    display: none;
+}
+
 /* Usuario, fecha, votos y plegado en UNA línea: el usuario es lo único que
    cede, y se recorta con puntos suspensivos. */
 .news-comment-header {

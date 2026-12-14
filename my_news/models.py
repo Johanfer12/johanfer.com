@@ -49,6 +49,15 @@ class FeedSource(models.Model):
             "prompt, así que no gastan tokens de más."
         ),
     )
+    show_public = models.BooleanField(
+        default=True,
+        db_default=True,
+        verbose_name="Visible en la vista pública",
+        help_text=(
+            "Si se desmarca, sus noticias siguen entrando al feed privado pero no "
+            "se enseñan a los visitantes en /noticias/."
+        ),
+    )
 
     def __str__(self):
         return self.name
