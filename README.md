@@ -78,6 +78,24 @@ contra el catálogo actual. Para otras correspondencias verificadas, añadir a
 `(identificador_origen, temporada)` y valores `simkl_id`, `tvdb_season`, `offset`.
 No se extrapolan temporadas ni se emparejan obras por títulos parecidos.
 
+### Recuperación de episodios de Nuvio en Windows
+
+`python manage.py nuvio_bridge serve` inicia un receptor local y muestra la URL del
+complemento. En Nuvio Desktop se añade esa URL en Complementos y el usuario autoriza
+el acceso a los eventos del reproductor. El receptor guarda el cierre de una sesión
+que llegó al 80 % como candidato de revisión. La cola queda en
+`%LOCALAPPDATA%\johanfer-mitv\nuvio.sqlite3`.
+
+- `python manage.py nuvio_bridge pending` muestra los candidatos.
+- `python manage.py nuvio_bridge audit` muestra cuáles necesitan revisión después de
+  consultar Simkl.
+- `python manage.py nuvio_bridge confirm 1` comprueba el episodio y su fecha en Simkl.
+- `python manage.py nuvio_bridge confirm 1 --apply` registra esa única visualización
+  si falta y confirma que aparece en Simkl. Mi TV la recoge con su sincronización habitual.
+
+Las equivalencias iniciales abarcan Castlevania, Steel Ball Run y Black Clover 2.
+Los ID sin equivalencia quedan pendientes hasta revisar su catálogo.
+
 ### Estadísticas de mi TV
 
 La ruta `/viendo/stats/` compara series y películas por año, muestra el reparto de calificaciones propias (con medias estrellas) en un gráfico polar y agrupa lo visto por década de estreno.
