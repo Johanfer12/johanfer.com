@@ -58,6 +58,12 @@ class AnimeTranslationTests(SimpleTestCase):
         self.assertEqual(simkl.fetch_all_items(), {})
         self.assertEqual(get.call_args.kwargs['extended'], 'full_anime_seasons')
 
+    @patch('watching.simkl._get', return_value={})
+    def test_ratings_request_preserves_removals(self, get):
+        stamp = '2026-12-13T20:00:00Z'
+        self.assertEqual(simkl.fetch_ratings(stamp), {})
+        get.assert_called_once_with('/sync/ratings', date_from=stamp)
+
 
 @override_settings(TMDB_API_KEY=None)
 class NormalizationSyncTests(TestCase):
@@ -135,6 +141,54 @@ class SyncTransactionTests(TransactionTestCase):
         with patch('watching.utils.simkl.fetch_activities', return_value={'all': 'new'}), patch('watching.utils.simkl.fetch_all_items', return_value={'shows': [SIMKL_SHOW]}), patch('watching.utils.simkl.fetch_episodes', side_effect=catalog), patch('watching.utils._get_tmdb_metadata', side_effect=metadata):
             refresh_watching_from_simkl(full=True)
         self.assertEqual(WatchedItem.objects.count(), 2)
+
+
+class RatingSyncTests(TestCase):
+    def test_rating_delta_updates_history_and_the_public_page_without_new_views(self):
+        old = '2026-12-13T20:00:00Z'
+        rated_at = '2026-12-14T00:55:13Z'
+        watched_at = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        state = SimklSyncState.load()
+        state.last_activity_at = old
+        state.save()
+        WatchedItem.objects.create(
+            dedup_key='show:335981:s01e03', media_type='episode', season=1, episode=3,
+            title='Cunk on Cinema', tmdb_id=335981, simkl_id=3076403, watched_at=watched_at,
+        )
+        WatchedItem.objects.create(
+            dedup_key='movie:858035', media_type='movie', title='Klara and the Sun',
+            tmdb_id=858035, simkl_id=1702170, watched_at=watched_at, user_rating=7,
+        )
+        ratings = {
+            'shows': [{
+                'show': {'ids': {'simkl': 3076403, 'tmdb': '335981'}},
+                'user_rating': 8, 'user_rated_at': rated_at,
+            }],
+            'movies': [{
+                'movie': {'ids': {'simkl': 1702170, 'tmdb': '858035'}},
+                'user_rating': None, 'user_rated_at': rated_at,
+            }],
+        }
+        self.assertNotContains(self.client.get('/viendo/'), 'Mi calificación')
+        with (
+            patch('watching.simkl.fetch_activities', return_value={
+                'all': rated_at, 'tv_shows': {'rated_at': rated_at}, 'movies': {'rated_at': rated_at},
+            }),
+            patch('watching.simkl.fetch_all_items', return_value={}),
+            patch('watching.simkl.fetch_ratings', return_value=ratings) as fetch_ratings,
+            patch('watching.simkl.fetch_episodes') as fetch_episodes,
+        ):
+            self.assertEqual(refresh_watching_from_simkl(), 0)
+            self.assertEqual(refresh_watching_from_simkl(), 0)
+        fetch_ratings.assert_called_once_with(old)
+        fetch_episodes.assert_not_called()
+        self.assertEqual(SimklSyncState.load().last_activity_at, rated_at)
+        self.assertEqual(WatchedItem.objects.count(), 2)
+        self.assertEqual(WatchedItem.objects.get(tmdb_id=335981).user_rating, 8)
+        self.assertIsNone(WatchedItem.objects.get(tmdb_id=858035).user_rating)
+        self.assertEqual(set(WatchedItem.objects.values_list('watched_at', flat=True)), {watched_at})
+        self.assertContains(self.client.get('/viendo/'), 'Mi calificación')
+        self.assertNotContains(self.client.get('/viendo/?tipo=peliculas'), 'Mi calificación')
 
 
 @override_settings(SIMKL_CLIENT_ID='cid', SIMKL_ACCESS_TOKEN='tok')

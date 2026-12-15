@@ -166,6 +166,15 @@ def fetch_all_items(date_from=None):
         include_all_episodes='yes',
         date_from=date_from,
     )
+    return _validated_library(result)
+
+
+def fetch_ratings(date_from):
+    """Devuelve las notas modificadas o eliminadas desde el último sello."""
+    return _validated_library(_get('/sync/ratings', date_from=date_from))
+
+
+def _validated_library(result):
     if (not isinstance(result, dict) or set(result) - {'shows', 'anime', 'movies'}
             or any(not isinstance(v, list) for v in result.values())):
         raise ValueError('Biblioteca Simkl inválida; no se reconcilia el historial')

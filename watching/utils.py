@@ -415,16 +415,30 @@ def refresh_watching_from_simkl(full=False):
     payload = simkl.fetch_all_items(date_from=date_from)
 
     prepared, skipped = _prepare_sync_items(payload)
-    return _apply_sync_items(prepared, skipped, state, stamp, full, date_from)
+    rating_changes = ()
+    previous_activity = _parse_stamp(state.last_activity_at)
+    if previous_activity and any(
+        rated_at and rated_at > previous_activity
+        for rated_at in (
+            _parse_stamp((activities.get(group) or {}).get('rated_at'))
+            for group in ('tv_shows', 'anime', 'movies')
+        )
+    ):
+        rating_changes, rating_skipped = _prepare_sync_items(
+            simkl.fetch_ratings(state.last_activity_at), ratings_only=True,
+        )
+        if rating_skipped:
+            logger.warning('Se omitieron %s calificaciones sin identidad de TMDB.', rating_skipped)
+    return _apply_sync_items(prepared, skipped, state, stamp, full, date_from, rating_changes)
 
 
-def _prepare_sync_items(payload):
+def _prepare_sync_items(payload, *, ratings_only=False):
     """Resolver catálogos y metadatos sin mantener bloqueada la base de datos."""
     prepared = []
     skipped = 0
     tmdb_cache = {}
     episode_cache = {}
-    existing_keys = set(WatchedItem.objects.values_list('dedup_key', flat=True))
+    existing_keys = set() if ratings_only else set(WatchedItem.objects.values_list('dedup_key', flat=True))
     movies_by_tmdb = {}
     for tid, imdb, mtitle in WatchedItem.objects.filter(media_type='movie').values_list('tmdb_id', 'imdb_id', 'title'):
         if tid:
@@ -482,6 +496,10 @@ def _prepare_sync_items(payload):
                 skipped += 1
                 continue
 
+            if ratings_only:
+                prepared.append((group_key, media_type, item_is_anime, item, media, ids,
+                                 tmdb_id, {}, [], {}))
+                continue
             episode_index = (
                 _episode_index(episode_cache, ids.get('simkl'), item_is_anime)
                 if media_type == 'episode' else {}
@@ -504,7 +522,7 @@ def _prepare_sync_items(payload):
 
 
 @transaction.atomic
-def _apply_sync_items(prepared, skipped, state, stamp, full, date_from):
+def _apply_sync_items(prepared, skipped, state, stamp, full, date_from, rating_changes=()):
     _repair_work_identities()
 
     existing = {
@@ -555,11 +573,10 @@ def _apply_sync_items(prepared, skipped, state, stamp, full, date_from):
         # (el anime viene partido por temporada). Si se sobrescribiera, los
         # contadores de una secuela pasarían por los de la serie entera.
         work = touched_works.setdefault((media_type, tmdb_id), {
-            'user_rating': None, 'watched_episodes_count': 0, 'available_episodes': 0,
+            'watched_episodes_count': 0, 'available_episodes': 0,
             'entries': {},
         })
         if not mismatched:
-            work['user_rating'] = work['user_rating'] or item.get('user_rating')
             entry = work['entries'].setdefault(ids.get('simkl') or (group_key, str(ids)), [0, 0])
             entry[0] = max(entry[0], item.get('watched_episodes_count') or 0)
             entry[1] = max(entry[1], _available_episodes(item, metadata) or 0)
@@ -631,6 +648,7 @@ def _apply_sync_items(prepared, skipped, state, stamp, full, date_from):
             _queue_part_poster(watched, queued_posters)
 
     _update_work_aggregates(touched_works)
+    _update_work_ratings(prepared, rating_changes)
     deleted = _reconcile(seen_keys) if full and not skipped else 0
 
     # Conservar los cours no modificados durante una sincronización incremental.
@@ -670,7 +688,7 @@ def _available_episodes(item, metadata):
 
 
 def _update_work_aggregates(touched_works):
-    """Actualiza nota, episodios vistos y disponibles en todas las filas de cada obra.
+    """Actualiza episodios vistos y disponibles en todas las filas de cada obra.
 
     Los episodios vistos se cuentan en local y no se toman de Simkl a secas: Simkl
     arrancó vacío, así que su `watched_episodes_count` de una serie vieja solo
@@ -696,11 +714,34 @@ def _update_work_aggregates(touched_works):
             updates['total_episodes'] = max(local_count, data['watched_episodes_count'])
             if data['available_episodes']:
                 updates['available_episodes'] = data['available_episodes']
-        if data['user_rating']:
-            updates['user_rating'] = data['user_rating']
-
         if updates:
             rows.exclude(**updates).update(**updates)
+
+
+def _update_work_ratings(prepared, rating_changes):
+    """Aplica una nota por obra. Una eliminación explícita llega por el delta."""
+    ratings = {}
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    for entries, explicit_changes in ((prepared, False), (rating_changes, True)):
+        for _, media_type, _, item, _, ids, tmdb_id, _, _, _ in entries:
+            if ids.get('simkl') in SIMKL_MISMATCHED_ENTRIES or 'user_rating' not in item:
+                continue
+            rating = item['user_rating']
+            valid_rating = type(rating) is int and 1 <= rating <= 10
+            if not valid_rating and not (explicit_changes and rating is None):
+                continue
+            key = (media_type, tmdb_id)
+            rated_at = _parse_stamp(item.get('user_rated_at'))
+            priority = (explicit_changes, rated_at or oldest)
+            if key not in ratings or priority > ratings[key][0]:
+                ratings[key] = (priority, rating)
+
+    changed = 0
+    for (media_type, tmdb_id), (_, rating) in ratings.items():
+        changed += WatchedItem.objects.filter(media_type=media_type, tmdb_id=tmdb_id).exclude(
+            user_rating=rating,
+        ).update(user_rating=rating)
+    return changed
 
 
 def _reconcile(seen_keys):
