@@ -547,23 +547,19 @@ def _apply_sync_items(prepared, skipped, state, stamp, full, date_from, rating_c
     seen_keys = set()
     queued_posters = set()
     touched_works = {}  # (media_type, tmdb_id) -> datos de la obra en Simkl
-    pending_works = set()  # tmdb_id de las obras a las que les queda algo por ver
     entry_pending = {} if date_from is None else dict(state.entry_pending)
     touched_pending = {}
     for group_key, media_type, item_is_anime, item, media, ids, tmdb_id, episode_index, rows, metadata in prepared:
         # Antes del corte por `rows`: el cour que se está emitiendo aún no tiene
         # ningún episodio visto, y es justo el que dice que la obra sigue en curso.
-        is_pending = (
-            media_type == 'episode'
-            and item.get('status') == 'watching'
-            and _pending_after_last_watched(item, episode_index)
-        )
         if media_type == 'episode':
             entry_key = str(ids.get('simkl') or f'{group_key}:{tmdb_id}')
-            previous_pending = touched_pending.get(entry_key, {}).get('pending', False)
-            touched_pending[entry_key] = {'tmdb_id': tmdb_id, 'pending': bool(is_pending or previous_pending)}
-        if is_pending:
-            pending_works.add(tmdb_id)
+            last_pending = _last_pending_episode(item, episode_index) if item.get('status') == 'watching' else None
+            previous_pending = touched_pending.get(entry_key, {}).get('last_pending')
+            last_pending = max(filter(None, (last_pending, previous_pending)), default=None)
+            touched_pending[entry_key] = {
+                'tmdb_id': tmdb_id, 'pending': last_pending is not None, 'last_pending': last_pending,
+            }
 
         if not rows:
             continue
@@ -656,7 +652,7 @@ def _apply_sync_items(prepared, skipped, state, stamp, full, date_from, rating_c
         entry_pending = dict(state.entry_pending, **entry_pending)
     entry_pending.update(touched_pending)
     state.entry_pending = entry_pending
-    pending_works = {entry['tmdb_id'] for entry in entry_pending.values() if entry['pending']}
+    pending_works = _pending_work_ids(entry_pending)
     state.pending_ids = ','.join(str(tmdb_id) for tmdb_id in sorted(pending_works))
     if stamp:
         state.last_activity_at = stamp
@@ -767,14 +763,12 @@ def _reconcile(seen_keys):
     return deleted
 
 
-def _pending_after_last_watched(item, episode_index):
+def _last_pending_episode(item, episode_index):
     """Pendiente posterior: emitido, o de la misma temporada que ya se está viendo.
 
     Una temporada/cour futuro sin estrenar no reactiva una obra terminada.
     Los huecos históricos anteriores al episodio más avanzado no la reactivan.
     """
-    if not episode_index:  # sin catálogo no se inventa nada
-        return 0
     watched = [
         (season.get('number'), episode.get('number'))
         for season in item.get('seasons') or []
@@ -789,7 +783,27 @@ def _pending_after_last_watched(item, episode_index):
         date = _parse_stamp(episode.get('date'))
         aired = episode.get('aired') is True or (episode.get('aired') is None and date and date <= now)
         return bool(aired or (last and key[0] == last[0]))
-    return sum(eligible(key, episode) for key, episode in episode_index.items())
+    return max((
+        (episode.get('season', key[0]), episode.get('episode', key[1]))
+        for key, episode in episode_index.items() if eligible(key, episode)
+    ), default=None)
+
+
+def _pending_work_ids(entry_pending):
+    """Compara cada arco con el avance conocido de toda la serie."""
+    candidates = [entry for entry in entry_pending.values() if entry['pending']]
+    latest_seen = {}
+    watched = WatchedItem.objects.filter(
+        media_type='episode', tmdb_id__in={entry['tmdb_id'] for entry in candidates},
+        season__isnull=False, episode__isnull=False,
+    ).order_by('tmdb_id', '-season', '-episode').values_list('tmdb_id', 'season', 'episode')
+    for tmdb_id, season, episode in watched:
+        latest_seen.setdefault(tmdb_id, (season, episode))
+    return {
+        entry['tmdb_id'] for entry in candidates
+        if not entry.get('last_pending')
+        or tuple(entry['last_pending']) > latest_seen.get(entry['tmdb_id'], (0, 0))
+    }
 
 
 def _repair_work_identities():

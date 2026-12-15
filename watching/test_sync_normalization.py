@@ -12,7 +12,7 @@ from .anime_mapping import UnresolvedEpisode, resolve_series_anime
 from .models import SimklSyncState, WatchedItem
 from .tasks import NETWORK_RETRY_DELAYS, update_watching_cron
 from .tests import SIMKL_SHOW
-from .utils import _pending_after_last_watched, refresh_watching_from_simkl
+from .utils import _last_pending_episode, _pending_work_ids, refresh_watching_from_simkl
 
 
 CATALOG = [{'episode': 8, 'type': 'episode', 'aired': True,
@@ -35,18 +35,18 @@ class AnimeTranslationTests(SimpleTestCase):
 
     def test_silo_future_season_does_not_keep_watching(self):
         item = {'seasons': [{'number': 3, 'episodes': [{'number': 10, 'watched_at': '2026-09-05T03:19:46Z'}]}]}
-        self.assertEqual(_pending_after_last_watched(item, {(3, 10): {'aired': True}, (4, 1): {'aired': False}}), 0)
+        self.assertEqual(_last_pending_episode(item, {(3, 10): {'aired': True}, (4, 1): {'aired': False}}), None)
 
     def test_current_season_stays_watching_between_weekly_releases(self):
         item = {'seasons': [{'number': 3, 'episodes': [{'number': 9, 'watched_at': '2026-09-05T03:19:46Z'}]}]}
-        self.assertEqual(_pending_after_last_watched(item, {(3, 10): {'aired': False}, (4, 1): {'aired': False}}), 1)
+        self.assertEqual(_last_pending_episode(item, {(3, 10): {'aired': False}, (4, 1): {'aired': False}}), (3, 10))
 
     def test_future_cour_with_no_watches_does_not_reactivate(self):
-        self.assertEqual(_pending_after_last_watched({}, {(1, 1): {'aired': False}}), 0)
-        self.assertEqual(_pending_after_last_watched({}, {(1, 1): {'aired': True}}), 1)
+        self.assertEqual(_last_pending_episode({}, {(1, 1): {'aired': False}}), None)
+        self.assertEqual(_last_pending_episode({}, {(1, 1): {'aired': True}}), (1, 1))
 
     def test_unknown_air_date_does_not_invent_a_premiere(self):
-        self.assertEqual(_pending_after_last_watched({}, {(1, 1): {'date': None}}), 0)
+        self.assertEqual(_last_pending_episode({}, {(1, 1): {'date': None}}), None)
 
     @patch('watching.simkl._get', return_value={'error': 'unavailable'})
     def test_malformed_library_is_not_treated_as_empty(self, get):
@@ -116,6 +116,16 @@ class NormalizationSyncTests(TestCase):
         self.sync({'shows': [SIMKL_SHOW], 'anime': [SIMKL_SHOW]})
         self.assertEqual(WatchedItem.objects.count(), 2)
         self.assertEqual(WatchedItem.objects.first().available_episodes, 8)
+
+    def test_pending_from_a_previous_arc_does_not_reactivate_a_completed_arc(self):
+        WatchedItem.objects.create(
+            dedup_key='show:45790:s06e12', tmdb_id=45790, media_type='episode',
+            title='JoJo', season=6, episode=12, watched_at=datetime.now(timezone.utc),
+        )
+        entries = {'original': {'tmdb_id': 45790, 'pending': True, 'last_pending': [1, 26]}}
+        self.assertEqual(_pending_work_ids(entries), set())
+        entries['current'] = {'tmdb_id': 45790, 'pending': True, 'last_pending': [6, 13]}
+        self.assertEqual(_pending_work_ids(entries), {45790})
 
     def test_incremental_completion_preserves_other_cour(self):
         state = SimklSyncState.load()
