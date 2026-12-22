@@ -1,10 +1,10 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 
-from .hardcover import public_library, refresh_hardcover_books
-from .models import Book
+from .hardcover import INITIAL_CURSOR, public_library_changes, refresh_hardcover_books
+from .models import Book, HardcoverSyncState
 
 
 def entry(id, status, *, old_id=None, finished=None, title=None):
@@ -20,7 +20,7 @@ def entry(id, status, *, old_id=None, finished=None, title=None):
                    HARDCOVER_SYNC_FROM='2026-12-21')
 class HardcoverSyncTests(TestCase):
     def sync(self, rows):
-        with patch('home_page.hardcover.public_library', return_value=rows):
+        with patch('home_page.hardcover.public_library_changes', return_value=(rows, INITIAL_CURSOR)):
             with patch('home_page.hardcover.download_as_webp'):
                 refresh_hardcover_books()
 
@@ -53,9 +53,42 @@ class HardcoverSyncTests(TestCase):
         self.assertTrue(book.is_reading)
         self.assertIsNone(book.date_read)
 
-    def test_truncated_api_snapshot_is_rejected(self):
-        page = {'user_books': [entry(12, 2)], 'user_books_aggregate': {'aggregate': {'count': 2}}}
-        empty = {'user_books': [], 'user_books_aggregate': {'aggregate': {'count': 2}}}
-        with patch('home_page.hardcover._query', side_effect=[{'me': [{'id': 7, 'username': 'lector'}]}, page, empty]):
-            with self.assertRaisesMessage(ValueError, 'cambió durante la consulta'):
-                public_library()
+    def test_cursor_paginates_entries_with_same_timestamp(self):
+        timestamp = '2026-12-22T12:00:00+00:00'
+        first = dict(entry(12, 2), updated_at=timestamp)
+        second = dict(entry(13, 2), updated_at=timestamp)
+        pages = [{'me': [{'id': 7, 'username': 'lector', 'user_books': rows}]}
+                 for rows in ([first], [second], [])]
+        with patch('home_page.hardcover.PAGE_SIZE', 1), patch('home_page.hardcover._query', side_effect=pages) as query:
+            rows, cursor = public_library_changes(INITIAL_CURSOR)
+        self.assertEqual(rows, [first, second])
+        self.assertEqual(cursor, (datetime.fromisoformat(timestamp), 13))
+        self.assertEqual(query.call_args_list[1].args[1]['afterId'], 12)
+        self.assertEqual(query.call_args_list[2].args[1]['afterId'], 13)
+
+    def test_incremental_sync_commits_cursor_and_checks_once_if_unchanged(self):
+        timestamp = '2026-12-22T12:00:00+00:00'
+        row = dict(entry(12, 2), updated_at=timestamp)
+        with patch('home_page.hardcover._query', return_value={'me': [{'id': 7, 'username': 'lector', 'user_books': [row]}]}):
+            refresh_hardcover_books()
+        state = HardcoverSyncState.objects.get(username='lector')
+        self.assertEqual((state.last_remote_update, state.last_remote_entry_id),
+                         (datetime.fromisoformat(timestamp), 12))
+        empty = {'me': [{'id': 7, 'username': 'lector', 'user_books': []}]}
+        with patch('home_page.hardcover._query', return_value=empty) as query:
+            refresh_hardcover_books()
+        query.assert_called_once()
+        self.assertEqual(query.call_args.args[1]['afterId'], 12)
+        self.assertEqual(Book.objects.count(), 1)
+
+    def test_out_of_order_page_does_not_advance_cursor(self):
+        cursor = datetime(2026, 12, 22, tzinfo=timezone.utc)
+        state = HardcoverSyncState.objects.create(username='lector', last_remote_update=cursor,
+                                                   last_remote_entry_id=12)
+        row = dict(entry(12, 2), updated_at=cursor.isoformat())
+        with patch('home_page.hardcover._query', return_value={'me': [{'id': 7, 'username': 'lector', 'user_books': [row]}]}):
+            with self.assertRaisesMessage(ValueError, 'fuera de orden'):
+                refresh_hardcover_books()
+        state.refresh_from_db()
+        self.assertEqual((state.last_remote_update, state.last_remote_entry_id), (cursor, 12))
+        self.assertFalse(Book.objects.exists())

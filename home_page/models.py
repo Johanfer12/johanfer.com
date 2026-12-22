@@ -61,6 +61,12 @@ class DeletedBook(models.Model):
         return f"{self.title} - {self.author}"
 
 
+class HardcoverSyncState(models.Model):
+    username = models.CharField(max_length=100, unique=True)
+    last_remote_update = models.DateTimeField(null=True, blank=True)
+    last_remote_entry_id = models.PositiveBigIntegerField(default=0)
+
+
 class OwnerSignature(models.Model):
     """Rastro de quien ha pasado por el login: nadie más lo usa, así que soy yo.
 

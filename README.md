@@ -15,6 +15,7 @@ La biblioteca conserva el historial local e incorpora las lecturas recientes des
 ### Características
 
 - Hardcover proporciona el estado de lectura, las fechas de finalización y las calificaciones. Se consultan las entradas públicas de la cuenta autenticada.
+- Después de la primera sincronización se conserva la última modificación confirmada. Cada pasada solicita solo las novedades y, si no las hay, termina con una única consulta a la API.
 - Las ediciones existentes se vinculan por ID de Goodreads, ISBN o coincidencia de título y autor. Se conserva el historial, incluidas las fechas y portadas locales. La fecha de corte limita las incorporaciones nuevas de libros terminados.
 - La primera vez que se observa un libro en curso como terminado, se usa la fecha informada por Hardcover y, si no está disponible, el día de detección en Bogotá.
 - Si la consulta falla, el comando devuelve un error y conserva la biblioteca. Los registros que desaparecen de la API se conservan, ya que podrían haber cambiado de privacidad.

@@ -1,5 +1,5 @@
 """Sincronización de la biblioteca pública desde la API oficial de Hardcover."""
-from datetime import date
+from datetime import date, datetime, timezone as datetime_timezone
 from decimal import Decimal
 import logging
 import os
@@ -11,7 +11,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from .models import Book
+from .models import Book, HardcoverSyncState
 from .utils import download_as_webp
 
 logger = logging.getLogger(__name__)
@@ -19,23 +19,26 @@ logger = logging.getLogger(__name__)
 API_URL = 'https://api.hardcover.app/v1/graphql'
 PAGE_SIZE = 100
 READING, READ = 2, 3
+INITIAL_CURSOR = (datetime(1970, 1, 1, tzinfo=datetime_timezone.utc), 0)
 
-LIBRARY_QUERY = '''query Library($id: Int!, $offset: Int!, $limit: Int!) {
-  user_books(where: {user_id: {_eq: $id}, privacy_setting_id: {_eq: 1}},
-             order_by: {id: asc}, offset: $offset, limit: $limit) {
-    id status_id rating last_read_date privacy_setting_id
-    book {
-      id title slug rating pages release_year cached_image cached_contributors
-      book_mappings(where: {platform: {name: {_eq: "goodreads"}}}) { external_id }
+LIBRARY_QUERY = '''query LibraryChanges($after: timestamptz!, $afterId: Int!, $limit: Int!) {
+  me {
+    id username
+    user_books(where: {privacy_setting_id: {_eq: 1}, _or: [
+      {updated_at: {_gt: $after}},
+      {updated_at: {_eq: $after}, id: {_gt: $afterId}}
+    ]}, order_by: [{updated_at: asc}, {id: asc}], limit: $limit) {
+      id updated_at status_id rating privacy_setting_id
+      book {
+        id title slug rating pages release_year cached_image cached_contributors
+        book_mappings(where: {platform: {name: {_eq: "goodreads"}}}) { external_id }
+      }
+      edition {
+        title isbn_10 isbn_13 pages release_year cached_image cached_contributors
+        book_mappings(where: {platform: {name: {_eq: "goodreads"}}}) { external_id }
+      }
+      user_book_reads { finished_at finished_at_precision }
     }
-    edition {
-      title isbn_10 isbn_13 pages release_year cached_image cached_contributors
-      book_mappings(where: {platform: {name: {_eq: "goodreads"}}}) { external_id }
-    }
-    user_book_reads { finished_at finished_at_precision }
-  }
-  user_books_aggregate(where: {user_id: {_eq: $id}, privacy_setting_id: {_eq: 1}}) {
-    aggregate { count }
   }
 }'''
 
@@ -53,26 +56,29 @@ def _query(query, variables=None):
     return payload['data']
 
 
-def public_library():
-    me = _query('query { me { id username } }')['me']
-    if len(me) != 1 or me[0]['username'] != settings.HARDCOVER_USERNAME:
-        raise ValueError('La clave de Hardcover pertenece a otra cuenta')
+def public_library_changes(cursor):
+    """Consulta solo entradas modificadas después del último cursor confirmado."""
     rows = []
-    expected = None
-    while expected is None or len(rows) < expected:
-        data = _query(LIBRARY_QUERY, {'id': me[0]['id'], 'offset': len(rows),
-                                      'limit': PAGE_SIZE})
-        count = data['user_books_aggregate']['aggregate']['count']
-        page = data['user_books']
-        if expected is None:
-            expected = count
-        if count != expected or (not page and len(rows) < expected):
-            raise ValueError('La biblioteca de Hardcover cambió durante la consulta')
-        rows.extend(page)
-    ids = [row['book']['id'] for row in rows]
-    if len(rows) != expected or len(set(ids)) != len(ids):
-        raise ValueError('Biblioteca de Hardcover incompleta o duplicada')
-    return rows
+    while True:
+        me = _query(LIBRARY_QUERY, {'after': cursor[0].isoformat(), 'afterId': cursor[1],
+                                    'limit': PAGE_SIZE})['me']
+        if len(me) != 1 or me[0]['username'] != settings.HARDCOVER_USERNAME:
+            raise ValueError('La clave de Hardcover pertenece a otra cuenta')
+        page = me[0]['user_books']
+        if len(page) > PAGE_SIZE:
+            raise ValueError('Página de Hardcover demasiado grande')
+        for row in page:
+            next_cursor = (datetime.fromisoformat(row['updated_at']), row['id'])
+            if next_cursor <= cursor:
+                raise ValueError('Entradas de Hardcover fuera de orden')
+            cursor = next_cursor
+            rows.append(row)
+        if len(page) < PAGE_SIZE:
+            return rows, cursor
+
+
+def public_library():
+    return public_library_changes(INITIAL_CURSOR)[0]
 
 
 def _goodreads_ids(data):
@@ -151,11 +157,17 @@ def _new_book(row, reading, finished):
 
 
 def refresh_hardcover_books():
-    rows = public_library()
+    state, _ = HardcoverSyncState.objects.get_or_create(username=settings.HARDCOVER_USERNAME)
+    initial_cursor = (state.last_remote_update, state.last_remote_entry_id) if state.last_remote_update else INITIAL_CURSOR
+    rows, cursor = public_library_changes(initial_cursor)
     today = timezone.localdate()
-    covers = []
     linked = updated = created = ignored = 0
     with transaction.atomic():
+        state = HardcoverSyncState.objects.select_for_update().get(pk=state.pk)
+        saved_cursor = (state.last_remote_update, state.last_remote_entry_id) if state.last_remote_update else INITIAL_CURSOR
+        if saved_cursor != initial_cursor:
+            logger.info('Hardcover: otra sincronización ya avanzó el cursor')
+            return
         local = list(Book.objects.all())
         # El histórico de Goodreads se conserva. Solo se incorporan lecturas
         # nuevas a partir del cambio de proveedor, además de las que estén en curso.
@@ -177,7 +189,6 @@ def refresh_hardcover_books():
                     continue
                 book = _new_book(row, reading, finished if not reading else None)
                 local.append(book)
-                covers.append(book)
                 created += 1
                 continue
             if not reading and row['status_id'] != READ and not book.hardcover_id:
@@ -202,11 +213,14 @@ def refresh_hardcover_books():
                 book.save(update_fields=fields)
                 if set(fields) - {'hardcover_id'}:
                     updated += 1
-            covers.append(book)
+        if cursor != initial_cursor:
+            state.last_remote_update, state.last_remote_entry_id = cursor
+            state.save(update_fields=['last_remote_update', 'last_remote_entry_id'])
 
-    for book in covers:
+    # Reintenta portadas pendientes desde los datos locales, sin consultar la API.
+    for book in Book.objects.filter(hardcover_id__isnull=False).exclude(cover_link=''):
         path = os.path.join(settings.MEDIA_ROOT, 'Covers', f'{book.pk}.webp')
         if book.cover_link and not os.path.exists(path):
             download_as_webp(book.cover_link, path, error_label=f'portada del libro {book.pk}')
-    logger.info('Hardcover: %s entradas, %s vinculadas, %s nuevas, %s actualizadas, %s omitidas',
+    logger.info('Hardcover: %s entradas modificadas, %s vinculadas, %s nuevas, %s actualizadas, %s omitidas',
                 len(rows), linked, created, updated, ignored)
