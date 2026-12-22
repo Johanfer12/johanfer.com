@@ -274,6 +274,10 @@ TMDB_API_KEY = os.getenv('TMDB_API_KEY')
 
 # Perfil público de Goodreads (sin sesión).
 GOODREADS_USER_ID = os.getenv('GOODREADS_USER_ID') or '27786474-johan-gonzalez'
+# Clave de solo lectura de la biblioteca pública de Hardcover.
+HARDCOVER_API_TOKEN = os.getenv('HARDCOVER_API_TOKEN', '')
+HARDCOVER_USERNAME = os.getenv('HARDCOVER_USERNAME', 'johanfer')
+HARDCOVER_SYNC_FROM = os.getenv('HARDCOVER_SYNC_FROM', '')
 
 # Logging
 LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')

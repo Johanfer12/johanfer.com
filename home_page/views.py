@@ -156,12 +156,13 @@ def stats(request):
     books_per_year_values = [entry['total'] for entry in books_per_year]
 
     # Cantidad de estrellas (una sola query agregada en vez de una por rating)
-    stars_labels = ['1 Estrella', '2 Estrellas', '3 Estrellas', '4 Estrellas', '5 Estrellas']
     rating_counts = {
         entry['my_rating']: entry['total']
         for entry in books.values('my_rating').annotate(total=Count('id'))
     }
-    stars_values = [rating_counts.get(i, 0) for i in range(1, 6)]
+    ratings = sorted(set(range(1, 6)) | {rating for rating in rating_counts if 0 < rating <= 5})
+    stars_labels = [f'{rating:g} Estrella' + ('' if rating == 1 else 's') for rating in ratings]
+    stars_values = [rating_counts.get(rating, 0) for rating in ratings]
 
     # Páginas leídas por año cuando se conoce la extensión.
     pages_per_year = (

@@ -120,6 +120,23 @@ class PublicReadingTests(TestCase):
                 self.assertFalse(update_books_cron())
         self.assertTrue(Book.objects.get(goodreads_id='2').is_reading)
 
+    def test_antirobot_challenge_preserves_reading_and_reports_cause(self):
+        from requests import Response
+        from .tasks import update_books_cron
+
+        self.sync([2], [1])
+        response = Response()
+        response.status_code = 202
+        response.headers['x-amzn-waf-action'] = 'challenge'
+        response._content = b''
+        with patch('home_page.utils.requests.get', return_value=response):
+            with self.assertLogs('home_page.tasks', level='ERROR') as logs:
+                self.assertFalse(update_books_cron())
+        self.assertIn('Goodreads exige verificación antirrobots (HTTP 202)', logs.output[0])
+        book = Book.objects.get(goodreads_id='2')
+        self.assertTrue(book.is_reading)
+        self.assertIsNone(book.date_read)
+
 
 class BookshelfReadingViewTests(TestCase):
     def _create_read_book(self, pk_hint='read'):

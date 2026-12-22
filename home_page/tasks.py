@@ -2,6 +2,7 @@ from .utils import refresh_books_data
 import logging
 
 from django.core.management import call_command
+from django.conf import settings
 
 
 logger = logging.getLogger(__name__)
@@ -9,7 +10,11 @@ logger = logging.getLogger(__name__)
 def update_books_cron():
     """Devuelve si la pasada terminó bien, para que el comando lo traduzca a su código de salida."""
     try:
-        refresh_books_data()
+        if settings.HARDCOVER_API_TOKEN:
+            from .hardcover import refresh_hardcover_books
+            refresh_hardcover_books()
+        else:
+            refresh_books_data()
         logger.info("Libros actualizados correctamente")
         return True
     except Exception:

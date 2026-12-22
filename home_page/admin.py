@@ -4,7 +4,7 @@ from .models import Book, DeletedBook, OwnerSignature, VisitLog
 @admin.register(Book)
 class BookAdmin(admin.ModelAdmin):
     list_display = ('title', 'author', 'my_rating', 'date_read', 'num_pages', 'published_year')
-    search_fields = ('title', 'author', 'goodreads_id', 'isbn')
+    search_fields = ('title', 'author', 'goodreads_id', 'hardcover_id', 'isbn')
 
 
 @admin.register(DeletedBook)

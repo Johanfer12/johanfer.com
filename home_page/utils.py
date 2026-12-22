@@ -112,6 +112,10 @@ def _goodreads_page(path):
         headers={'User-Agent': 'Mozilla/5.0 (compatible; johanfer-bookshelf/1.0)'},
     )
     response.raise_for_status()
+    if response.headers.get('x-amzn-waf-action') in {'challenge', 'captcha'}:
+        raise ValueError(f'Goodreads exige verificación antirrobots (HTTP {response.status_code})')
+    if response.status_code != 200 or not response.content.strip():
+        raise ValueError(f'Goodreads devolvió una página incompleta (HTTP {response.status_code})')
     return BeautifulSoup(response.content, 'html.parser')
 
 

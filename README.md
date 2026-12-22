@@ -1,6 +1,6 @@
 # Mi Bitácora: Libros, Series, Noticias y Música en Django
 
-Este proyecto Django incluye cuatro aplicaciones principales: una biblioteca que se sincroniza con la actividad pública de Goodreads, una sección de series y películas que se sincroniza con el historial de Simkl, una aplicación de noticias que recopila artículos de fuentes RSS con procesamiento IA, y una aplicación que muestra datos archivados de Spotify.
+Este proyecto Django incluye cuatro aplicaciones principales: una biblioteca que se sincroniza con Hardcover, una sección de series y películas que se sincroniza con el historial de Simkl, una aplicación de noticias que recopila artículos de fuentes RSS con procesamiento IA, y una aplicación que muestra datos archivados de Spotify.
 
 ![Portada del dashboard con los accesos a Mis Libros, Mi Música, Mi TV y Noticias](screenshots/home.webp)
 
@@ -8,16 +8,16 @@ Este proyecto Django incluye cuatro aplicaciones principales: una biblioteca que
 
 ## Aplicación de Libros
 
-La biblioteca conserva el historial local e incorpora las lecturas recientes del perfil público de Goodreads sin cookies.
+La biblioteca conserva el historial local e incorpora las lecturas recientes desde la API oficial de Hardcover. La integración anterior con el perfil público de Goodreads queda disponible cuando no se configura Hardcover.
 
 ![Biblioteca en /bookshelf/: rejilla de portadas con el listón "Leyendo" en el libro en curso](screenshots/bookshelf.webp)
 
 ### Características
 
-- El perfil indica qué libros llevan el listón «Leyendo». El enlace público a *Year in Books* permite comprobar cuáles se terminaron.
-- La primera vez que un libro aparece como terminado se guarda el día de detección en Bogotá. Si Goodreads tarda en actualizar el resumen, esa fecha puede ser posterior a la lectura real. Salir de «Leyendo» por sí solo no cuenta como terminar.
-- Se identifican las ediciones por su ID. Se conservan las fechas, notas y metadatos existentes. De las nuevas se obtienen título, autor, enlace y portada. El resumen anual no proporciona la puntuación personal de cada libro.
-- Esta sincronización incremental requiere un perfil público y un resumen anual visible. No sirve para reconstruir fechas históricas en una base vacía. Si falla la lectura de las páginas, el comando devuelve un error y mantiene los datos.
+- Hardcover proporciona el estado de lectura, las fechas de finalización y las calificaciones. Se consultan las entradas públicas de la cuenta autenticada.
+- Las ediciones existentes se vinculan por ID de Goodreads, ISBN o coincidencia de título y autor. Se conserva el historial, incluidas las fechas y portadas locales. La fecha de corte limita las incorporaciones nuevas de libros terminados.
+- La primera vez que se observa un libro en curso como terminado, se usa la fecha informada por Hardcover y, si no está disponible, el día de detección en Bogotá.
+- Si la consulta falla, el comando devuelve un error y conserva la biblioteca. Los registros que desaparecen de la API se conservan, ya que podrían haber cambiado de privacidad.
 
 - Procesamiento avanzado de imágenes:
   - Modifica los enlaces de portadas para obtener la máxima resolución disponible (700px).
@@ -193,10 +193,10 @@ poetry install
 poetry run python manage.py migrate
 ```
 
-4. Para actualizar los libros desde el perfil público de Goodreads manualmente:
+4. Para actualizar los libros manualmente:
 
 ```
-poetry run python manage.py shell -c "from home_page.utils import refresh_books_data; refresh_books_data()"
+poetry run python manage.py update_books
 ```
 
 5. Para actualizar el feed de noticias manualmente:
@@ -221,10 +221,12 @@ VISITS_ALLOW_LOCAL_WITHOUT_LOGIN=true
 La excepción solo se aplica cuando ambas variables están activas. En producción,
 mantén `DEBUG=false`; los usuarios seguirán necesitando una cuenta de superusuario.
 
-Para la sincronización de libros con Goodreads (sin cookies):
+Para sincronizar libros mediante Hardcover, crea una clave personal en [API keys](https://hardcover.app/account/api) con `read:me:content`, `read:catalog:data` y `read:library:public`:
 
 ```
-GOODREADS_USER_ID=27786474-johan-gonzalez
+HARDCOVER_API_TOKEN=...
+HARDCOVER_USERNAME=johanfer
+HARDCOVER_SYNC_FROM=2026-12-21
 ```
 
 Para la sección de series y películas (Simkl + TMDB):
@@ -251,7 +253,7 @@ en `deploy/systemd/`. Cada uno ejecuta un comando de gestión que también se
 puede correr a mano:
 
 ```
-python manage.py update_books      # Goodreads (perfil público)
+python manage.py update_books      # Hardcover (API)
 python manage.py update_watching   # Simkl y TMDB
 python manage.py update_news       # Feeds RSS, IA y detección de duplicados
 ```
@@ -265,7 +267,7 @@ systemctl list-timers 'johanfer-*'
 
 Las tareas se ejecutan automáticamente en segundo plano según su programación:
 
-- **Libros**: Se actualizan una vez al día (00:00) consultando el perfil y el resumen anual de Goodreads.
+- **Libros**: Se actualizan una vez al día (00:00) mediante la API de Hardcover.
 - **Series y películas**: Se actualizan una vez al día (00:30) desde la API de Simkl.
 - **Noticias**: Se actualizan cada 30 minutos dentro de la franja `08:00`–`22:00` (hora del servidor), para no trabajar de madrugada.
 
@@ -276,7 +278,7 @@ En desarrollo local basta con ejecutar los comandos a mano.
 1. Asegúrate de tener un entorno virtual activado y las dependencias instaladas.
 2. La sincronización corre automáticamente cada medianoche, o puedes lanzarla manualmente:
    `python manage.py update_books`
-3. Los datos se leen del perfil y del resumen anual de Goodreads y se almacenan en la base de datos.
+3. Los datos se leen de la biblioteca pública de Hardcover y se almacenan en la base de datos.
 4. Las portadas de los libros se guardarán en la carpeta `media/Covers`.
 5. En `/bookshelf/stats/` están los gráficos de lectura (libros por año, estrellas y páginas).
 

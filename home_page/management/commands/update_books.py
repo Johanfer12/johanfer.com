@@ -1,4 +1,4 @@
-"""Sincroniza los libros con el perfil público de Goodreads y borra las sesiones caducadas.
+"""Sincroniza los libros desde Hardcover o Goodreads y borra las sesiones caducadas.
 
 Lo segundo va aquí porque es la pasada diaria de esta app y no merece un
 temporizador propio.
@@ -15,7 +15,7 @@ from home_page.tasks import clear_expired_sessions, update_books_cron
 
 
 class Command(BaseCommand):
-    help = "Sincroniza los libros con el perfil público de Goodreads."
+    help = "Sincroniza los libros desde la fuente configurada."
 
     def handle(self, *args, **options):
         clear_expired_sessions()

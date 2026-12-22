@@ -2,7 +2,7 @@
 # deploy/RECREAR-SERVIDOR.md, §2.8). Sustituye a la línea de django-crontab.
 
 [Unit]
-Description=Sincronización de libros (Goodreads) de johanfer.com
+Description=Sincronización de libros de johanfer.com
 After=network-online.target
 Wants=network-online.target
 
