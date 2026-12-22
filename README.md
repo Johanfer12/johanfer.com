@@ -8,7 +8,7 @@ Este proyecto Django incluye cuatro aplicaciones principales: una biblioteca que
 
 ## Aplicación de Libros
 
-La biblioteca conserva el historial local e incorpora las lecturas recientes desde la API oficial de Hardcover. La integración anterior con el perfil público de Goodreads queda disponible cuando no se configura Hardcover.
+La biblioteca conserva el historial local e incorpora las lecturas recientes desde la API oficial de Hardcover.
 
 ![Biblioteca en /bookshelf/: rejilla de portadas con el listón "Leyendo" en el libro en curso](screenshots/bookshelf.webp)
 
@@ -19,6 +19,7 @@ La biblioteca conserva el historial local e incorpora las lecturas recientes des
 - Las ediciones existentes se vinculan por ID de Goodreads, ISBN o coincidencia de título y autor. Se conserva el historial, incluidas las fechas y portadas locales. La fecha de corte limita las incorporaciones nuevas de libros terminados.
 - La primera vez que se observa un libro en curso como terminado, se usa la fecha informada por Hardcover y, si no está disponible, el día de detección en Bogotá.
 - Si la consulta falla, el comando devuelve un error y conserva la biblioteca. Los registros que desaparecen de la API se conservan, ya que podrían haber cambiado de privacidad.
+- Si falta la clave API de Hardcover, la actualización se detiene y registra el error de configuración.
 
 - Procesamiento avanzado de imágenes:
   - Modifica los enlaces de portadas para obtener la máxima resolución disponible (700px).

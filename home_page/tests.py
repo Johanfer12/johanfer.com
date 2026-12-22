@@ -19,7 +19,7 @@ from django.urls import reverse
 
 from . import views
 from .models import Book, OwnerSignature, VisitLog
-from .utils import download_as_webp, refresh_books_data
+from .utils import download_as_webp
 from .visit_stats import badge_count
 
 # Las visitas con IP pública preguntan el operador a ipwho.is en un hilo (y el
@@ -41,101 +41,6 @@ def setUpModule():
 def tearDownModule():
     for p in reversed(_isp_patches):
         p.stop()
-
-
-@override_settings(GOODREADS_USER_ID="77-persona")
-class PublicReadingTests(TestCase):
-    def sync(self, current, finished):
-        from bs4 import BeautifulSoup
-
-        rows = ''.join(
-            f'<div class="Updates"><div class="firstcol"><img src="https://i.gr-assets.com/{i}.jpg"></div>'
-            f'<a class="bookTitle" href="/book/show/{i}-title">Libro {i}</a>'
-            '<a class="authorName">Autor</a></div>' for i in current
-        )
-        profile = (
-            f'<div id="shelves"><a href="/review/list/77?shelf=currently-reading">({len(current)})</a></div>'
-            f'<div id="currentlyReadingReviews">{rows}</div>'
-            '<a href="https://www.goodreads.com/user/year_in_books/2026/77">Resumen</a>'
-        )
-        covers = ''.join(
-            f'<a href="/book/show/{i}.title"><img alt="Libro {i} by Autor" '
-            f'src="https://i.gr-assets.com/{i}.jpg"></a>' for i in finished
-        )
-        pages = [BeautifulSoup(html, 'html.parser') for html in
-                 (profile, f'<div class="bookCovers">{covers}</div>')]
-        with patch('home_page.utils._goodreads_page', side_effect=pages), patch('home_page.utils.download_as_webp'):
-            refresh_books_data()
-
-    def test_transition_uses_local_detection_date_once(self):
-        self.sync([2], [1])
-        book = Book.objects.get(goodreads_id='2')
-        self.assertTrue(book.is_reading)
-        self.assertIsNone(book.date_read)
-        with patch('home_page.utils.timezone.localdate', return_value=date(2026, 12, 11)):
-            self.sync([3], [1, 2])
-        book.refresh_from_db()
-        self.assertFalse(book.is_reading)
-        self.assertEqual(book.date_read, date(2026, 12, 11))
-        self.assertEqual(Book.objects.count(), 3)
-        with patch.object(Book, 'save', autospec=True) as save:
-            self.sync([3], [1, 2])
-        save.assert_not_called()
-
-    def test_reading_wins_during_overlap(self):
-        self.sync([2], [1, 2])
-        self.assertTrue(Book.objects.filter(goodreads_id='2', is_reading=True, date_read=None).exists())
-        response = self.client.get('/bookshelf/')
-        self.assertNotContains(response, 'Mi calificación:')
-        self.assertNotContains(response, 'Calificación general:')
-        self.assertNotContains(response, 'Descripción</strong>')
-
-    def test_disappearance_is_not_completion(self):
-        self.sync([2], [1])
-        self.sync([], [1])
-        book = Book.objects.get(goodreads_id='2')
-        self.assertFalse(book.is_reading)
-        self.assertIsNone(book.date_read)
-        self.sync([], [1, 2])
-        book.refresh_from_db()
-        self.assertEqual(book.date_read, dj_timezone.localdate())
-
-    def test_preserves_history_and_ignores_older_gaps(self):
-        self.sync([], [2])
-        Book.objects.update(date_read=date(2026, 1, 1), my_rating=5)
-        self.sync([], [1, 2, 3])
-        self.assertFalse(Book.objects.filter(goodreads_id='1').exists())
-        self.assertTrue(Book.objects.filter(goodreads_id='2', my_rating=5, date_read=date(2026, 1, 1)).exists())
-        self.assertTrue(Book.objects.filter(goodreads_id='3', date_read=dj_timezone.localdate()).exists())
-
-    def test_invalid_pages_preserve_reading_and_report_failure(self):
-        from bs4 import BeautifulSoup
-        from .tasks import update_books_cron
-
-        self.sync([2], [1])
-        with self.assertRaises(ValueError):
-            self.sync([], [])
-        with patch('home_page.utils._goodreads_page', return_value=BeautifulSoup('Sign in', 'html.parser')):
-            with self.assertLogs('home_page.tasks', level='ERROR'):
-                self.assertFalse(update_books_cron())
-        self.assertTrue(Book.objects.get(goodreads_id='2').is_reading)
-
-    def test_antirobot_challenge_preserves_reading_and_reports_cause(self):
-        from requests import Response
-        from .tasks import update_books_cron
-
-        self.sync([2], [1])
-        response = Response()
-        response.status_code = 202
-        response.headers['x-amzn-waf-action'] = 'challenge'
-        response._content = b''
-        with patch('home_page.utils.requests.get', return_value=response):
-            with self.assertLogs('home_page.tasks', level='ERROR') as logs:
-                self.assertFalse(update_books_cron())
-        self.assertIn('Goodreads exige verificación antirrobots (HTTP 202)', logs.output[0])
-        book = Book.objects.get(goodreads_id='2')
-        self.assertTrue(book.is_reading)
-        self.assertIsNone(book.date_read)
 
 
 class BookshelfReadingViewTests(TestCase):
@@ -1745,21 +1650,6 @@ class SecurityAndInputHardeningTests(TestCase):
             HTTP_REFERER='https://externo.example/bookshelf/',
         )
         self.assertIsNone(response.context['site_nav']['back'])
-
-    def test_find_existing_book_does_not_collide_on_prefix_id(self):
-        from .utils import find_existing_book
-
-        Book.objects.create(
-            title='Libro largo',
-            author='Autor',
-            cover_link='',
-            my_rating=4,
-            public_rating='4.2',
-            date_read=date(2026, 1, 1),
-            book_link='/book/show/12345.Libro-Largo',
-            goodreads_id='12345',
-        )
-        self.assertIsNone(find_existing_book('1234', '/book/show/1234.Otro'))
 
     def test_favicon_redirects_to_static_url(self):
         response = self.client.get('/favicon.ico')

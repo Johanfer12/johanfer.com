@@ -19,6 +19,16 @@ def entry(id, status, *, old_id=None, finished=None, title=None):
 @override_settings(HARDCOVER_USERNAME='lector', HARDCOVER_API_TOKEN='test',
                    HARDCOVER_SYNC_FROM='2026-12-21')
 class HardcoverSyncTests(TestCase):
+    @override_settings(HARDCOVER_API_TOKEN='')
+    def test_missing_api_token_fails_without_request(self):
+        from .tasks import update_books_cron
+
+        with patch('home_page.hardcover._query') as query, self.assertLogs('home_page.tasks', level='ERROR') as logs:
+            self.assertFalse(update_books_cron())
+        query.assert_not_called()
+        self.assertIn('Falta configurar HARDCOVER_API_TOKEN', logs.output[0])
+        self.assertFalse(HardcoverSyncState.objects.exists())
+
     def sync(self, rows):
         with patch('home_page.hardcover.public_library_changes', return_value=(rows, INITIAL_CURSOR)):
             with patch('home_page.hardcover.download_as_webp'):

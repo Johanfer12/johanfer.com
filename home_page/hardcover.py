@@ -157,6 +157,8 @@ def _new_book(row, reading, finished):
 
 
 def refresh_hardcover_books():
+    if not settings.HARDCOVER_API_TOKEN:
+        raise ValueError('Falta configurar HARDCOVER_API_TOKEN')
     state, _ = HardcoverSyncState.objects.get_or_create(username=settings.HARDCOVER_USERNAME)
     initial_cursor = (state.last_remote_update, state.last_remote_entry_id) if state.last_remote_update else INITIAL_CURSOR
     rows, cursor = public_library_changes(initial_cursor)
