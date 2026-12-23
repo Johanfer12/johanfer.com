@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% load static %}
-{% block title %}Cámara — {{ site_name }}{% endblock %}
+{% block title %}GatoVisión — {{ site_name }}{% endblock %}
 {% block meta %}
     <meta name="robots" content="noindex, nofollow">
 {% endblock %}
@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="{% static 'css/styles.css' %}">
     <link rel="stylesheet" href="{% static 'css/camera.css' %}">
 {% endblock %}
+{% block body_attrs %} class="has-header camera-page"{% endblock %}
 {% block footer %}{% endblock %}
 {% block content %}
 <main
@@ -22,12 +23,12 @@
 >
     {% csrf_token %}
 
-    <section class="camera-card" aria-label="Transmisión en vivo">
+    <section class="camera-card" aria-label="Transmisión en vivo de GatoVisión">
         <div class="camera-status-bar">
             <div class="camera-status-group">
                 <span class="camera-pill" id="cam-state-pill" data-state="starting">
                     <span class="camera-dot" aria-hidden="true"></span>
-                    <span id="cam-state-text">Activando cámara…</span>
+                    <span id="cam-state-text">Activando GatoVisión…</span>
                 </span>
                 <span class="camera-meta-chip" id="cam-usb-chip">USB: comprobando</span>
                 <span class="camera-meta-chip" id="cam-viewers-chip" hidden>1 visor</span>
@@ -39,7 +40,7 @@
             <img
                 id="cam-stream"
                 class="camera-stream"
-                alt="Video en vivo de la cámara"
+                alt="Video en vivo de GatoVisión"
                 hidden
             >
             <div class="camera-overlay" id="cam-overlay">

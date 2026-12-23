@@ -38,7 +38,7 @@ _SUBPAGES = {
 _ORIGIN_PAGES = {
     '/about/': 'Acerca de',
     '/visitas/': 'Visitas',
-    '/camara/': 'Cámara',
+    '/camara/': 'GatoVisión',
 }
 
 
