@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Demonio local para encender/apagar la webcam USB bajo demanda.
+
+Escucha únicamente en 127.0.0.1:8091 (Django le habla por HTTP local).
+Cuando llega un heartbeat de un visor autenticado:
+  1. Enciende la alimentación del bus USB (buspower = 1) y enlaza 1-1.
+  2. Espera a que aparezca /dev/video0.
+  3. Arranca ustreamer en 127.0.0.1:8090.
+
+Cuando no quedan visores activos (tras un breve margen de gracia para recargas,
+o si dejan de llegar heartbeats durante IDLE_TIMEOUT_SECONDS):
+  1. Detiene ustreamer limpiamente.
+  2. Desenlaza 1-1 y apaga el bus USB (buspower = 0).
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from urllib.request import urlopen
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='[%(levelname)s] %(asctime)s johanfer-cam: %(message)s',
+)
+logger = logging.getLogger('johanfer-cam')
+
+HOST = os.getenv('CAM_DAEMON_HOST', '127.0.0.1')
+PORT = int(os.getenv('CAM_DAEMON_PORT', '8091'))
+USTREAMER_HOST = os.getenv('CAM_USTREAMER_HOST', '127.0.0.1')
+USTREAMER_PORT = int(os.getenv('CAM_USTREAMER_PORT', '8090'))
+VIDEO_DEVICE = os.getenv('CAM_VIDEO_DEVICE', '/dev/video0')
+RESOLUTION = os.getenv('CAM_RESOLUTION', '640x480')
+DESIRED_FPS = os.getenv('CAM_FPS', '10')
+JPEG_QUALITY = os.getenv('CAM_QUALITY', '80')
+
+BUSPOWER_PATH = '/sys/devices/platform/soc/3f980000.usb/buspower'
+USB_BIND_PATH = '/sys/bus/usb/drivers/usb/bind'
+USB_UNBIND_PATH = '/sys/bus/usb/drivers/usb/unbind'
+USB_HUB_ID = '1-1'
+
+# Segundos sin heartbeat antes de considerar que un visor cerró sin avisar.
+HEARTBEAT_TIMEOUT_SECONDS = int(os.getenv('CAM_HEARTBEAT_TIMEOUT', '45'))
+# Margen tras el último `leave` para no apagar el USB en una recarga de página.
+LEAVE_GRACE_SECONDS = int(os.getenv('CAM_LEAVE_GRACE', '12'))
+WATCHDOG_INTERVAL_SECONDS = 3
+
+
+def _sudo_write(path, value):
+    """Escribe `value` en un fichero sysfs usando sudo tee."""
+    result = subprocess.run(
+        ['sudo', '-n', '/usr/bin/tee', path],
+        input=f'{value}\n'.encode('utf-8'),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        timeout=10,
+        check=False,
+    )
+    return result.returncode, result.stderr.decode('utf-8', errors='replace').strip()
+
+
+def _read_usb_power():
+    try:
+        with open(BUSPOWER_PATH, 'r', encoding='utf-8') as fh:
+            content = fh.read().strip()
+        return '0x1' in content or content == '1'
+    except OSError:
+        return False
+
+
+def _ustreamer_online(timeout=1.5):
+    try:
+        with urlopen(f'http://{USTREAMER_HOST}:{USTREAMER_PORT}/state', timeout=timeout) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+        return bool(data.get('ok') and data.get('result', {}).get('source', {}).get('online'))
+    except Exception:
+        return False
+
+
+class CameraManager:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._op_lock = threading.Lock()
+        self._state = 'off'  # off | starting | on | stopping | error
+        self._last_error = ''
+        self._started_at = None
+        self._viewers = {}  # viewer_id -> last_seen monotonic
+        self._shutdown_after = None  # monotonic timestamp when grace expires
+        self._proc = None
+        self._stop_event = threading.Event()
+        self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
+        self._watchdog_thread.start()
+
+    def status(self):
+        with self._lock:
+            self._prune_expired_locked()
+            uptime = int(time.monotonic() - self._started_at) if self._started_at else 0
+            state = self._state
+            viewers = len(self._viewers)
+            last_error = self._last_error
+            proc_alive = self._proc is not None and self._proc.poll() is None
+
+        if state == 'on' and not proc_alive:
+            with self._lock:
+                if self._state == 'on':
+                    self._state = 'error'
+                    self._last_error = 'El proceso de video se detuvo inesperadamente.'
+                    state = self._state
+                    last_error = self._last_error
+
+        return {
+            'state': state,
+            'usb_on': _read_usb_power(),
+            'viewers': viewers,
+            'uptime_s': uptime,
+            'idle_timeout_s': HEARTBEAT_TIMEOUT_SECONDS,
+            'leave_grace_s': LEAVE_GRACE_SECONDS,
+            'last_error': last_error,
+        }
+
+    def heartbeat(self, viewer_id):
+        now = time.monotonic()
+        need_start = False
+        with self._lock:
+            self._viewers[viewer_id] = now
+            self._shutdown_after = None
+            if self._state in ('off', 'error'):
+                self._state = 'starting'
+                self._last_error = ''
+                need_start = True
+        if need_start:
+            threading.Thread(target=self._start_camera, daemon=True).start()
+        return self.status()
+
+    def leave(self, viewer_id):
+        now = time.monotonic()
+        with self._lock:
+            self._viewers.pop(viewer_id, None)
+            self._prune_expired_locked()
+            if not self._viewers and self._state in ('on', 'starting', 'error'):
+                self._shutdown_after = now + LEAVE_GRACE_SECONDS
+        return self.status()
+
+    def stop_now(self):
+        with self._lock:
+            self._viewers.clear()
+            self._shutdown_after = None
+        self._stop_camera()
+        return self.status()
+
+    def shutdown(self):
+        self._stop_event.set()
+        self.stop_now()
+
+    def _prune_expired_locked(self):
+        now = time.monotonic()
+        expired = [
+            vid for vid, ts in self._viewers.items()
+            if (now - ts) > HEARTBEAT_TIMEOUT_SECONDS
+        ]
+        for vid in expired:
+            del self._viewers[vid]
+
+    def _watchdog_loop(self):
+        while not self._stop_event.wait(WATCHDOG_INTERVAL_SECONDS):
+            should_stop = False
+            with self._lock:
+                self._prune_expired_locked()
+                if not self._viewers and self._state in ('on', 'error'):
+                    if self._shutdown_after is None or time.monotonic() >= self._shutdown_after:
+                        should_stop = True
+                elif not self._viewers and self._state == 'off' and _read_usb_power():
+                    # Red de seguridad: si el USB quedó encendido sin nadie mirando.
+                    should_stop = True
+            if should_stop:
+                logger.info('Sin visores activos; apagando cámara y puertos USB.')
+                self._stop_camera()
+
+    def _start_camera(self):
+        with self._op_lock:
+            with self._lock:
+                if not self._viewers:
+                    self._state = 'off'
+                    return
+                if self._state == 'on' and self._proc and self._proc.poll() is None:
+                    return
+                self._state = 'starting'
+                self._last_error = ''
+
+            logger.info('Activando bus USB y buscando cámara...')
+            rc, err = _sudo_write(BUSPOWER_PATH, '1')
+            if rc != 0:
+                self._fail(f'No se pudo encender el bus USB: {err}')
+                return
+
+            time.sleep(0.8)
+            _sudo_write(USB_BIND_PATH, USB_HUB_ID)
+
+            # Esperar a que aparezca /dev/video0
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                if os.path.exists(VIDEO_DEVICE):
+                    break
+                time.sleep(0.25)
+
+            if not os.path.exists(VIDEO_DEVICE):
+                self._fail('No se detectó la cámara USB en /dev/video0.')
+                self._power_off_usb()
+                return
+
+            # Dar un momento a udev para aplicar permisos del grupo video
+            time.sleep(0.4)
+
+            self._terminate_ustreamer()
+            cmd = [
+                '/usr/bin/ustreamer',
+                f'--device={VIDEO_DEVICE}',
+                f'--host={USTREAMER_HOST}',
+                f'--port={USTREAMER_PORT}',
+                f'--resolution={RESOLUTION}',
+                f'--desired-fps={DESIRED_FPS}',
+                f'--quality={JPEG_QUALITY}',
+                '--workers=2',
+                '--slowdown',
+            ]
+            logger.info('Arrancando ustreamer: %s', ' '.join(cmd))
+            log_path = '/dev/shm/johanfer-ustreamer.log'
+            try:
+                log_fh = open(log_path, 'wb')
+            except OSError:
+                log_fh = None
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=log_fh if log_fh is not None else subprocess.DEVNULL,
+                )
+            except OSError as exc:
+                if log_fh is not None:
+                    log_fh.close()
+                self._fail(f'No se pudo arrancar ustreamer: {exc}')
+                self._power_off_usb()
+                return
+            finally:
+                if log_fh is not None:
+                    log_fh.close()
+
+            with self._lock:
+                self._proc = proc
+
+            # Esperar a que ustreamer responda en /state con la cámara online
+            ready_deadline = time.monotonic() + 6.0
+            ready = False
+            while time.monotonic() < ready_deadline:
+                if proc.poll() is not None:
+                    break
+                if _ustreamer_online():
+                    ready = True
+                    break
+                time.sleep(0.3)
+
+            if not ready:
+                stderr_tail = ''
+                try:
+                    with open(log_path, 'rb') as fh:
+                        stderr_tail = fh.read().decode('utf-8', errors='replace')[-300:]
+                except OSError:
+                    pass
+                self._terminate_ustreamer()
+                self._power_off_usb()
+                self._fail(f'La cámara no respondió a tiempo. {stderr_tail}'.strip())
+                return
+
+            with self._lock:
+                if not self._viewers:
+                    # El visor cerró mientras arrancaba
+                    self._shutdown_after = time.monotonic() + LEAVE_GRACE_SECONDS
+                self._state = 'on'
+                self._started_at = time.monotonic()
+            logger.info('Cámara lista y transmitiendo en %s:%s.', USTREAMER_HOST, USTREAMER_PORT)
+
+    def _stop_camera(self):
+        with self._op_lock:
+            with self._lock:
+                if self._viewers and not self._stop_event.is_set():
+                    # Llegó un visor justo antes de apagar
+                    return
+                self._state = 'stopping'
+                self._started_at = None
+                self._shutdown_after = None
+
+            self._terminate_ustreamer()
+            time.sleep(0.4)
+            self._power_off_usb()
+
+            with self._lock:
+                if not self._viewers:
+                    self._state = 'off'
+                    self._last_error = ''
+            logger.info('Cámara detenida y puertos USB apagados.')
+
+    def _terminate_ustreamer(self):
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+        if proc.stderr:
+            try:
+                proc.stderr.close()
+            except OSError:
+                pass
+
+    def _power_off_usb(self):
+        _sudo_write(USB_UNBIND_PATH, USB_HUB_ID)
+        time.sleep(0.2)
+        _sudo_write(BUSPOWER_PATH, '0')
+
+    def _fail(self, message):
+        logger.error(message)
+        with self._lock:
+            self._state = 'error'
+            self._last_error = message
+            self._started_at = None
+
+
+manager = CameraManager()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        # Evitar ruido en journald con cada heartbeat cada 15 s
+        return
+
+    def _send_json(self, payload, status=200):
+        body = json.dumps(payload).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self):
+        length = int(self.headers.get('Content-Length') or '0')
+        if length <= 0 or length > 8192:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode('utf-8'))
+            return data if isinstance(data, dict) else {}
+        except ValueError:
+            return {}
+
+    def do_GET(self):
+        if self.path == '/status':
+            self._send_json(manager.status())
+            return
+        self._send_json({'error': 'not_found'}, status=404)
+
+    def do_POST(self):
+        data = self._read_json()
+        viewer_id = str(data.get('viewer_id') or '').strip()[:64]
+
+        if self.path == '/heartbeat':
+            if not viewer_id:
+                self._send_json({'error': 'missing_viewer_id'}, status=400)
+                return
+            self._send_json(manager.heartbeat(viewer_id))
+            return
+
+        if self.path == '/leave':
+            if viewer_id:
+                self._send_json(manager.leave(viewer_id))
+            else:
+                self._send_json(manager.status())
+            return
+
+        if self.path == '/stop':
+            self._send_json(manager.stop_now())
+            return
+
+        self._send_json({'error': 'not_found'}, status=404)
+
+
+def main():
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+
+    def _handle_signal(signum, _frame):
+        logger.info('Señal %s recibida; cerrando demonio de cámara...', signum)
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    logger.info('Demonio de cámara escuchando en http://%s:%s', HOST, PORT)
+    try:
+        server.serve_forever()
+    finally:
+        manager.shutdown()
+        server.server_close()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

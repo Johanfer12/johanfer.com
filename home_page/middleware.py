@@ -220,6 +220,7 @@ class VisitLogMiddleware:
         '/static/',
         '/media/',
         '/j_admin/',
+        '/camara/',
     )
     SKIP_NEWS_PREFIXES = (
         '/noticias/save/',

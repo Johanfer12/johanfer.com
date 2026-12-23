@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views
+from . import camera, views
 
 app_name = 'home_page'
 
@@ -17,6 +17,12 @@ urlpatterns = [
     path('visitas/filas/', views.visits_rows, name='visits_rows'),
     path('visitas/insignia/', views.visits_badge_state, name='visits_badge_state'),
     path('visitas/js/', views.visit_js_beacon, name='visit_js_beacon'),
+    path('camara/', camera.camera_view, name='camera'),
+    path('camara/auth/', camera.camera_auth, name='camera_auth'),
+    path('camara/estado/', camera.camera_status, name='camera_status'),
+    path('camara/heartbeat/', camera.camera_heartbeat, name='camera_heartbeat'),
+    path('camara/salir/', camera.camera_leave, name='camera_leave'),
+    path('camara/apagar/', camera.camera_stop, name='camera_stop'),
     path('bookshelf/stats/', views.stats, name='stats'),
     path('retos/', views.retos, name='retos'),
     path('about/', views.about, name='about'),

@@ -1,0 +1,71 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}Cámara — {{ site_name }}{% endblock %}
+{% block meta %}
+    <meta name="robots" content="noindex, nofollow">
+{% endblock %}
+{% block styles %}
+    <link rel="stylesheet" href="{% static 'css/styles.css' %}">
+    <link rel="stylesheet" href="{% static 'css/camera.css' %}">
+{% endblock %}
+{% block footer %}{% endblock %}
+{% block content %}
+<main
+    class="camera-wrap"
+    id="camera-app"
+    data-status-url="{% url 'home_page:camera_status' %}"
+    data-heartbeat-url="{% url 'home_page:camera_heartbeat' %}"
+    data-leave-url="{% url 'home_page:camera_leave' %}"
+    data-stop-url="{% url 'home_page:camera_stop' %}"
+    data-stream-url="/camara/stream/"
+    data-snapshot-url="/camara/snapshot/"
+>
+    {% csrf_token %}
+
+    <section class="camera-card" aria-label="Transmisión en vivo">
+        <div class="camera-status-bar">
+            <div class="camera-status-group">
+                <span class="camera-pill" id="cam-state-pill" data-state="starting">
+                    <span class="camera-dot" aria-hidden="true"></span>
+                    <span id="cam-state-text">Activando cámara…</span>
+                </span>
+                <span class="camera-meta-chip" id="cam-usb-chip">USB: comprobando</span>
+                <span class="camera-meta-chip" id="cam-viewers-chip" hidden>1 visor</span>
+            </div>
+            <span class="camera-clock" id="cam-clock" aria-live="off"></span>
+        </div>
+
+        <div class="camera-stage" id="cam-stage">
+            <img
+                id="cam-stream"
+                class="camera-stream"
+                alt="Video en vivo de la cámara"
+                hidden
+            >
+            <div class="camera-overlay" id="cam-overlay">
+                <div class="camera-spinner" id="cam-spinner" aria-hidden="true"></div>
+                <p class="camera-overlay-title" id="cam-overlay-title">Encendiendo puertos USB…</p>
+                <p class="camera-overlay-sub" id="cam-overlay-sub">
+                    La cámara se activa automáticamente mientras esta página está abierta y se apaga al salir.
+                </p>
+            </div>
+        </div>
+
+        <div class="camera-controls">
+            <div class="camera-controls-group">
+                <button type="button" class="btn btn--primary" id="btn-toggle">Pausar</button>
+                <button type="button" class="btn btn--secondary" id="btn-snapshot" disabled>Tomar foto</button>
+                <button type="button" class="btn btn--secondary" id="btn-fullscreen" disabled>Pantalla completa</button>
+            </div>
+            <button type="button" class="btn btn--danger" id="btn-power-off">Apagar USB ahora</button>
+        </div>
+
+        <p class="camera-footnote">
+            Al cerrar la pestaña o bloquear el teléfono, la cámara y los puertos USB se apagan automáticamente tras unos segundos de inactividad.
+        </p>
+    </section>
+</main>
+{% endblock %}
+{% block scripts %}
+    <script src="{% static 'js/camera.js' %}" defer></script>
+{% endblock %}
