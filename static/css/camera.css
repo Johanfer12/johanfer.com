@@ -48,7 +48,8 @@ body.camera-page .header {
     gap: 0.5rem;
 }
 
-.camera-status-group {
+.camera-status-group,
+.camera-status-right {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -119,6 +120,75 @@ body.camera-page .header {
 .camera-pill[data-state="error"] .camera-dot,
 .camera-pill[data-state="unavailable"] .camera-dot {
     background: #f26c7a;
+}
+
+/* Interruptor del sensor de movimiento */
+.motion-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.25rem 0.65rem 0.25rem 0.35rem;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--card-border);
+    cursor: pointer;
+    user-select: none;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
+}
+
+.motion-switch:has(input:checked) {
+    border-color: rgba(143, 180, 232, 0.55);
+    background: rgba(94, 68, 173, 0.24);
+    color: var(--text-primary);
+}
+
+.motion-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+}
+
+.motion-switch-track {
+    position: relative;
+    width: 30px;
+    height: 17px;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 255, 255, 0.18);
+    transition: background-color 0.18s ease;
+    flex-shrink: 0;
+}
+
+.motion-switch-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #e6eefc;
+    transition: transform 0.18s ease;
+}
+
+.motion-switch input:checked + .motion-switch-track {
+    background: #6f52c8;
+}
+
+.motion-switch input:checked + .motion-switch-track .motion-switch-thumb {
+    transform: translateX(13px);
+}
+
+.motion-switch:has(input:focus-visible) {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+
+.motion-switch-label {
+    font-weight: 600;
+    white-space: nowrap;
 }
 
 .camera-clock {
@@ -213,46 +283,70 @@ body.camera-page .header {
     gap: 0.55rem;
 }
 
-.camera-controls .btn {
+.camera-wrap .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
     border: 1px solid var(--card-border);
     border-radius: var(--radius-sm);
     padding: 0.55rem 0.95rem;
     font-size: var(--text-sm);
     font-weight: 600;
+    text-decoration: none;
     cursor: pointer;
     color: var(--text-primary);
     background: rgba(255, 255, 255, 0.06);
     transition: background-color 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
 }
 
-.camera-controls .btn:hover:not(:disabled) {
+.camera-wrap .btn--sm {
+    padding: 0.38rem 0.72rem;
+    font-size: var(--text-xs);
+}
+
+.camera-wrap .btn:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.12);
     border-color: var(--card-hover);
 }
 
-.camera-controls .btn:disabled {
+.camera-wrap .btn:disabled {
     opacity: 0.45;
     cursor: not-allowed;
 }
 
-.camera-controls .btn--primary {
+.camera-wrap .btn--primary {
     background: linear-gradient(165deg, #5e44ad, #34216f);
     border-color: rgba(183, 212, 255, 0.35);
 }
 
-.camera-controls .btn--primary:hover:not(:disabled) {
+.camera-wrap .btn--primary:hover:not(:disabled) {
     background: linear-gradient(165deg, #6d52c0, #3f2a82);
 }
 
-.camera-controls .btn--danger {
+.camera-wrap .btn--danger {
     background: rgba(204, 58, 76, 0.22);
     border-color: rgba(242, 108, 122, 0.4);
     color: #ffd5da;
 }
 
-.camera-controls .btn--danger:hover:not(:disabled) {
+.camera-wrap .btn--danger:hover:not(:disabled) {
     background: rgba(204, 58, 76, 0.38);
     border-color: rgba(242, 108, 122, 0.7);
+}
+
+.btn-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    padding: 0 0.32rem;
+    border-radius: var(--radius-pill);
+    background: rgba(143, 180, 232, 0.25);
+    color: var(--text-primary);
+    font-size: 0.72rem;
+    font-weight: 700;
 }
 
 .camera-footnote {
@@ -260,6 +354,266 @@ body.camera-page .header {
     margin: 0;
     font-size: var(--text-xs);
     color: var(--text-secondary);
+}
+
+/* Modal de galería */
+.cam-modal,
+.cam-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+}
+
+.cam-modal[hidden],
+.cam-lightbox[hidden] {
+    display: none;
+}
+
+.cam-modal-backdrop,
+.cam-lightbox-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(3, 6, 16, 0.78);
+    backdrop-filter: blur(6px);
+}
+
+.cam-modal-panel {
+    position: relative;
+    z-index: 1;
+    width: min(920px, 100%);
+    height: min(86dvh, 760px);
+    background: var(--surface);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-lg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.cam-modal-header {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.9rem 1.1rem;
+    border-bottom: 1px solid var(--surface-border);
+}
+
+.cam-modal-header h2 {
+    margin: 0;
+    font-size: var(--text-lg);
+    color: var(--text-primary);
+}
+
+.cam-modal-sub {
+    margin: 0.15rem 0 0;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+}
+
+.cam-modal-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.cam-modal-close,
+.cam-lightbox-close {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--card-border);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-primary);
+    font-size: 1.35rem;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.cam-modal-close:hover,
+.cam-lightbox-close:hover {
+    background: rgba(255, 255, 255, 0.14);
+}
+
+.gallery-days {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.65rem 1.1rem;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--surface-border);
+}
+
+.gallery-days:empty {
+    display: none;
+}
+
+.gallery-day-tab {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.36rem 0.78rem;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--card-border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.gallery-day-tab[aria-selected="true"] {
+    background: linear-gradient(165deg, #5e44ad, #34216f);
+    border-color: rgba(183, 212, 255, 0.45);
+    color: var(--text-primary);
+}
+
+.gallery-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 1rem 1.1rem;
+}
+
+.gallery-empty {
+    margin: 2.5rem auto;
+    text-align: center;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+}
+
+.gallery-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 0.75rem;
+}
+
+.gallery-item {
+    position: relative;
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    border: 1px solid var(--surface-border);
+    background: #070b18;
+    cursor: pointer;
+    transition: transform 0.15s ease, border-color 0.15s ease;
+    padding: 0;
+    text-align: left;
+}
+
+.gallery-item:hover {
+    transform: translateY(-2px);
+    border-color: var(--card-hover);
+}
+
+.gallery-item img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+    background: #000;
+}
+
+.gallery-item-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.35rem 0.55rem;
+    font-size: var(--text-xs);
+    color: var(--text-primary);
+    background: rgba(11, 20, 44, 0.85);
+}
+
+.gallery-item-reason {
+    color: var(--text-secondary);
+    font-size: 0.7rem;
+}
+
+/* Lightbox */
+.cam-lightbox {
+    z-index: 1300;
+}
+
+.cam-lightbox-content {
+    position: relative;
+    z-index: 1;
+    max-width: min(860px, 96vw);
+    max-height: 92dvh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.65rem;
+}
+
+.cam-lightbox-content img {
+    max-width: 100%;
+    max-height: 76dvh;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--glass-border);
+    background: #000;
+    object-fit: contain;
+}
+
+.cam-lightbox-close {
+    position: absolute;
+    top: -12px;
+    right: -12px;
+    z-index: 2;
+    background: rgba(17, 26, 55, 0.95);
+}
+
+.cam-lightbox-nav {
+    position: absolute;
+    top: 44%;
+    transform: translateY(-50%);
+    width: 40px;
+    height: 48px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--card-border);
+    background: rgba(17, 26, 55, 0.82);
+    color: var(--text-primary);
+    font-size: 1.8rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.cam-lightbox-prev {
+    left: 10px;
+}
+
+.cam-lightbox-next {
+    right: 10px;
+}
+
+.cam-lightbox-bar {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-sm);
+    background: rgba(17, 26, 55, 0.92);
+    border: 1px solid var(--surface-border);
+    font-size: var(--text-sm);
+    color: var(--text-primary);
+    box-sizing: border-box;
+}
+
+.cam-lightbox-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
 }
 
 @keyframes cam-spin {
@@ -302,17 +656,29 @@ body.camera-page .header {
 
     .camera-controls-group {
         display: grid;
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(2, 1fr);
         gap: 0.45rem;
     }
 
-    .camera-controls .btn {
+    .camera-wrap .btn {
         width: 100%;
         text-align: center;
-        padding: 0.52rem 0.45rem;
+        padding: 0.5rem 0.45rem;
     }
 
     .camera-footnote {
         display: none;
+    }
+
+    .cam-modal {
+        padding: 0.5rem;
+    }
+
+    .cam-modal-panel {
+        height: 92dvh;
+    }
+
+    .gallery-grid {
+        grid-template-columns: repeat(2, 1fr);
     }
 }

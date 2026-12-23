@@ -1,27 +1,37 @@
 #!/usr/bin/env python3
-"""Demonio local para encender/apagar la webcam USB bajo demanda.
+"""Demonio local para GatoVisión (webcam USB bajo demanda + sensor de movimiento).
 
 Escucha únicamente en 127.0.0.1:8091 (Django le habla por HTTP local).
-Cuando llega un heartbeat de un visor autenticado:
-  1. Enciende la alimentación del bus USB (buspower = 1) y enlaza 1-1.
-  2. Espera a que aparezca /dev/video0.
-  3. Arranca ustreamer en 127.0.0.1:8090.
-
-Cuando no quedan visores activos (tras un breve margen de gracia para recargas,
-o si dejan de llegar heartbeats durante IDLE_TIMEOUT_SECONDS):
-  1. Detiene ustreamer limpiamente.
-  2. Desenlaza 1-1 y apaga el bus USB (buspower = 0).
+- Cuando llega un heartbeat de un visor autenticado, enciende el bus USB,
+  arranca ustreamer en 127.0.0.1:8090 y lo apaga al quedarse sin visores.
+- Cuando el sensor de movimiento está activo, cada MOTION_INTERVAL_SECONDS
+  (30 min por defecto) enciende brevemente la cámara, analiza cambios en la
+  imagen y, si detecta movimiento o cambios respecto a la revisión anterior,
+  guarda una ráfaga de capturas JPEG organizadas por día en CAPTURE_DIR
+  (fuera de /media/ para que nunca sean públicas) y vuelve a apagar el USB
+  si no hay nadie mirando en vivo.
 """
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import logging
 import os
+from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
 from urllib.request import urlopen
+
+try:
+    import numpy as np
+    from PIL import Image, ImageFilter
+    HAS_IMAGE_LIBS = True
+except ImportError:
+    HAS_IMAGE_LIBS = False
 
 logging.basicConfig(
     level=logging.INFO,
@@ -38,6 +48,10 @@ RESOLUTION = os.getenv('CAM_RESOLUTION', '640x480')
 DESIRED_FPS = os.getenv('CAM_FPS', '10')
 JPEG_QUALITY = os.getenv('CAM_QUALITY', '80')
 
+CAPTURE_DIR = Path(os.getenv('CAM_CAPTURE_DIR', '/home/johan/gatovision_captures'))
+CONFIG_PATH = CAPTURE_DIR / 'config.json'
+REF_FRAME_PATH = CAPTURE_DIR / '.last_ref.jpg'
+
 BUSPOWER_PATH = '/sys/devices/platform/soc/3f980000.usb/buspower'
 USB_BIND_PATH = '/sys/bus/usb/drivers/usb/bind'
 USB_UNBIND_PATH = '/sys/bus/usb/drivers/usb/unbind'
@@ -48,6 +62,15 @@ HEARTBEAT_TIMEOUT_SECONDS = int(os.getenv('CAM_HEARTBEAT_TIMEOUT', '45'))
 # Margen tras el último `leave` para no apagar el USB en una recarga de página.
 LEAVE_GRACE_SECONDS = int(os.getenv('CAM_LEAVE_GRACE', '12'))
 WATCHDOG_INTERVAL_SECONDS = 3
+
+# Sensor de movimiento: revisión periódica cada 30 minutos.
+MOTION_INTERVAL_SECONDS = int(os.getenv('CAM_MOTION_INTERVAL', '1800'))
+MOTION_BURST_COUNT = int(os.getenv('CAM_MOTION_BURST', '3'))
+MOTION_RETENTION_DAYS = int(os.getenv('CAM_RETENTION_DAYS', '14'))
+# Umbral de cambio entre fotogramas seguidos (% de píxeles con diff > 22).
+MOTION_LIVE_PCT_THRESHOLD = float(os.getenv('CAM_MOTION_LIVE_PCT', '1.4'))
+# Umbral frente a la referencia de hace 30 min (tras normalizar brillo).
+MOTION_REF_PCT_THRESHOLD = float(os.getenv('CAM_MOTION_REF_PCT', '4.5'))
 
 
 def _sudo_write(path, value):
@@ -81,6 +104,37 @@ def _ustreamer_online(timeout=1.5):
         return False
 
 
+def _fetch_snapshot(timeout=3.0):
+    with urlopen(f'http://{USTREAMER_HOST}:{USTREAMER_PORT}/snapshot', timeout=timeout) as resp:
+        return resp.read()
+
+
+def _frame_to_array(jpeg_bytes):
+    """Convierte un JPEG a matriz float32 160x120 en escala de grises suavizada."""
+    with Image.open(BytesIO(jpeg_bytes)) as img:
+        small = img.convert('L').resize((160, 120), Image.Resampling.BILINEAR)
+        blurred = small.filter(ImageFilter.GaussianBlur(radius=1.4))
+        return np.asarray(blurred, dtype=np.float32)
+
+
+def _diff_percent(arr_a, arr_b, *, normalize_brightness=False, pixel_threshold=22.0):
+    if normalize_brightness:
+        a = arr_a - float(np.mean(arr_a))
+        b = arr_b - float(np.mean(arr_b))
+    else:
+        a, b = arr_a, arr_b
+    diff = np.abs(a - b)
+    return float(np.mean(diff > pixel_threshold) * 100.0)
+
+
+def _iso_now():
+    return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def _today_str():
+    return datetime.now().astimezone().strftime('%Y-%m-%d')
+
+
 class CameraManager:
     def __init__(self):
         self._lock = threading.Lock()
@@ -89,11 +143,77 @@ class CameraManager:
         self._last_error = ''
         self._started_at = None
         self._viewers = {}  # viewer_id -> last_seen monotonic
-        self._shutdown_after = None  # monotonic timestamp when grace expires
+        self._shutdown_after = None
         self._proc = None
         self._stop_event = threading.Event()
+
+        # Estado del sensor de movimiento
+        self._motion_enabled = False
+        self._motion_checking = False
+        self._motion_last_check_at = ''
+        self._motion_next_check_mono = None
+        self._motion_last_motion_at = ''
+        self._motion_last_result = ''  # '' | 'no_motion' | 'motion_captured' | 'error'
+        self._motion_last_score = 0.0
+
+        self._ensure_capture_dir()
+        self._load_config()
+
         self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
         self._watchdog_thread.start()
+
+    def _ensure_capture_dir(self):
+        try:
+            CAPTURE_DIR.mkdir(parents=True, exist_ok=True)
+            os.chmod(CAPTURE_DIR, 0o700)
+        except OSError as exc:
+            logger.warning('No se pudo preparar %s: %s', CAPTURE_DIR, exc)
+
+    def _load_config(self):
+        try:
+            if CONFIG_PATH.is_file():
+                data = json.loads(CONFIG_PATH.read_text(encoding='utf-8'))
+                if isinstance(data, dict) and data.get('motion_enabled'):
+                    self._motion_enabled = True
+                    self._motion_next_check_mono = time.monotonic() + 30
+                    logger.info('Sensor de movimiento restaurado como ACTIVO.')
+        except (OSError, ValueError) as exc:
+            logger.warning('No se pudo leer configuración de movimiento: %s', exc)
+
+    def _save_config(self):
+        self._ensure_capture_dir()
+        try:
+            tmp = CONFIG_PATH.with_suffix('.tmp')
+            tmp.write_text(
+                json.dumps({'motion_enabled': self._motion_enabled}, indent=2),
+                encoding='utf-8',
+            )
+            os.replace(tmp, CONFIG_PATH)
+        except OSError as exc:
+            logger.warning('No se pudo guardar configuración de movimiento: %s', exc)
+
+    def _count_captures_today(self):
+        day_dir = CAPTURE_DIR / _today_str()
+        if not day_dir.is_dir():
+            return 0
+        return sum(1 for p in day_dir.iterdir() if p.is_file() and p.suffix.lower() == '.jpg')
+
+    def _prune_old_days(self):
+        cutoff = (datetime.now().astimezone() - timedelta(days=MOTION_RETENTION_DAYS)).strftime('%Y-%m-%d')
+        try:
+            for entry in CAPTURE_DIR.iterdir():
+                if entry.is_dir() and len(entry.name) == 10 and entry.name < cutoff:
+                    shutil.rmtree(entry, ignore_errors=True)
+                    logger.info('Galería antigua eliminada: %s', entry.name)
+        except OSError:
+            pass
+
+    def _next_check_iso_locked(self):
+        if not self._motion_enabled or self._motion_next_check_mono is None:
+            return ''
+        remaining = max(0.0, self._motion_next_check_mono - time.monotonic())
+        target = datetime.now().astimezone() + timedelta(seconds=remaining)
+        return target.isoformat(timespec='seconds')
 
     def status(self):
         with self._lock:
@@ -103,6 +223,18 @@ class CameraManager:
             viewers = len(self._viewers)
             last_error = self._last_error
             proc_alive = self._proc is not None and self._proc.poll() is None
+            motion_info = {
+                'enabled': self._motion_enabled,
+                'available': HAS_IMAGE_LIBS,
+                'interval_s': MOTION_INTERVAL_SECONDS,
+                'checking': self._motion_checking,
+                'last_check_at': self._motion_last_check_at,
+                'next_check_at': self._next_check_iso_locked(),
+                'last_motion_at': self._motion_last_motion_at,
+                'last_result': self._motion_last_result,
+                'last_score': round(self._motion_last_score, 2),
+                'captures_today': self._count_captures_today(),
+            }
 
         if state == 'on' and not proc_alive:
             with self._lock:
@@ -120,7 +252,28 @@ class CameraManager:
             'idle_timeout_s': HEARTBEAT_TIMEOUT_SECONDS,
             'leave_grace_s': LEAVE_GRACE_SECONDS,
             'last_error': last_error,
+            'motion': motion_info,
         }
+
+    def set_motion_enabled(self, enabled):
+        enabled = bool(enabled)
+        with self._lock:
+            self._motion_enabled = enabled
+            if enabled:
+                self._motion_next_check_mono = time.monotonic() + MOTION_INTERVAL_SECONDS
+            else:
+                self._motion_next_check_mono = None
+        self._save_config()
+        logger.info('Sensor de movimiento %s.', 'ACTIVADO' if enabled else 'DESACTIVADO')
+        return self.status()
+
+    def trigger_motion_check_now(self):
+        with self._lock:
+            if self._motion_checking:
+                return self.status()
+            self._motion_checking = True
+        threading.Thread(target=self._run_motion_check, kwargs={'manual': True}, daemon=True).start()
+        return self.status()
 
     def heartbeat(self, viewer_id):
         now = time.monotonic()
@@ -141,7 +294,7 @@ class CameraManager:
         with self._lock:
             self._viewers.pop(viewer_id, None)
             self._prune_expired_locked()
-            if not self._viewers and self._state in ('on', 'starting', 'error'):
+            if not self._viewers and not self._motion_checking and self._state in ('on', 'starting', 'error'):
                 self._shutdown_after = now + LEAVE_GRACE_SECONDS
         return self.status()
 
@@ -168,17 +321,127 @@ class CameraManager:
     def _watchdog_loop(self):
         while not self._stop_event.wait(WATCHDOG_INTERVAL_SECONDS):
             should_stop = False
+            should_check_motion = False
+            now = time.monotonic()
             with self._lock:
                 self._prune_expired_locked()
-                if not self._viewers and self._state in ('on', 'error'):
-                    if self._shutdown_after is None or time.monotonic() >= self._shutdown_after:
+                if (
+                    self._motion_enabled
+                    and not self._motion_checking
+                    and self._motion_next_check_mono is not None
+                    and now >= self._motion_next_check_mono
+                ):
+                    self._motion_checking = True
+                    self._motion_next_check_mono = now + MOTION_INTERVAL_SECONDS
+                    should_check_motion = True
+
+                if not self._motion_checking and not should_check_motion:
+                    if not self._viewers and self._state in ('on', 'error'):
+                        if self._shutdown_after is None or now >= self._shutdown_after:
+                            should_stop = True
+                    elif not self._viewers and self._state == 'off' and _read_usb_power():
                         should_stop = True
-                elif not self._viewers and self._state == 'off' and _read_usb_power():
-                    # Red de seguridad: si el USB quedó encendido sin nadie mirando.
-                    should_stop = True
-            if should_stop:
+
+            if should_check_motion:
+                threading.Thread(target=self._run_motion_check, daemon=True).start()
+            elif should_stop:
                 logger.info('Sin visores activos; apagando cámara y puertos USB.')
                 self._stop_camera()
+
+    def _ensure_camera_online_locked(self):
+        """Enciende USB + ustreamer si no están activos. Llamar con self._op_lock."""
+        with self._lock:
+            if self._state == 'on' and self._proc and self._proc.poll() is None and _ustreamer_online():
+                return True
+            self._state = 'starting'
+            self._last_error = ''
+
+        logger.info('Activando bus USB y buscando cámara...')
+        rc, err = _sudo_write(BUSPOWER_PATH, '1')
+        if rc != 0:
+            self._fail(f'No se pudo encender el bus USB: {err}')
+            return False
+
+        time.sleep(0.8)
+        _sudo_write(USB_BIND_PATH, USB_HUB_ID)
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if os.path.exists(VIDEO_DEVICE):
+                break
+            time.sleep(0.25)
+
+        if not os.path.exists(VIDEO_DEVICE):
+            self._fail('No se detectó la cámara USB en /dev/video0.')
+            self._power_off_usb()
+            return False
+
+        time.sleep(0.4)
+
+        self._terminate_ustreamer()
+        cmd = [
+            '/usr/bin/ustreamer',
+            f'--device={VIDEO_DEVICE}',
+            f'--host={USTREAMER_HOST}',
+            f'--port={USTREAMER_PORT}',
+            f'--resolution={RESOLUTION}',
+            f'--desired-fps={DESIRED_FPS}',
+            f'--quality={JPEG_QUALITY}',
+            '--workers=2',
+            '--slowdown',
+        ]
+        logger.info('Arrancando ustreamer: %s', ' '.join(cmd))
+        log_path = '/dev/shm/johanfer-ustreamer.log'
+        try:
+            log_fh = open(log_path, 'wb')
+        except OSError:
+            log_fh = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=log_fh if log_fh is not None else subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            if log_fh is not None:
+                log_fh.close()
+            self._fail(f'No se pudo arrancar ustreamer: {exc}')
+            self._power_off_usb()
+            return False
+        finally:
+            if log_fh is not None:
+                log_fh.close()
+
+        with self._lock:
+            self._proc = proc
+
+        ready_deadline = time.monotonic() + 6.0
+        ready = False
+        while time.monotonic() < ready_deadline:
+            if proc.poll() is not None:
+                break
+            if _ustreamer_online():
+                ready = True
+                break
+            time.sleep(0.3)
+
+        if not ready:
+            stderr_tail = ''
+            try:
+                with open(log_path, 'rb') as fh:
+                    stderr_tail = fh.read().decode('utf-8', errors='replace')[-300:]
+            except OSError:
+                pass
+            self._terminate_ustreamer()
+            self._power_off_usb()
+            self._fail(f'La cámara no respondió a tiempo. {stderr_tail}'.strip())
+            return False
+
+        with self._lock:
+            self._state = 'on'
+            self._started_at = time.monotonic()
+        logger.info('Cámara lista y transmitiendo en %s:%s.', USTREAMER_HOST, USTREAMER_PORT)
+        return True
 
     def _start_camera(self):
         with self._op_lock:
@@ -186,108 +449,16 @@ class CameraManager:
                 if not self._viewers:
                     self._state = 'off'
                     return
-                if self._state == 'on' and self._proc and self._proc.poll() is None:
-                    return
-                self._state = 'starting'
-                self._last_error = ''
-
-            logger.info('Activando bus USB y buscando cámara...')
-            rc, err = _sudo_write(BUSPOWER_PATH, '1')
-            if rc != 0:
-                self._fail(f'No se pudo encender el bus USB: {err}')
-                return
-
-            time.sleep(0.8)
-            _sudo_write(USB_BIND_PATH, USB_HUB_ID)
-
-            # Esperar a que aparezca /dev/video0
-            deadline = time.monotonic() + 8.0
-            while time.monotonic() < deadline:
-                if os.path.exists(VIDEO_DEVICE):
-                    break
-                time.sleep(0.25)
-
-            if not os.path.exists(VIDEO_DEVICE):
-                self._fail('No se detectó la cámara USB en /dev/video0.')
-                self._power_off_usb()
-                return
-
-            # Dar un momento a udev para aplicar permisos del grupo video
-            time.sleep(0.4)
-
-            self._terminate_ustreamer()
-            cmd = [
-                '/usr/bin/ustreamer',
-                f'--device={VIDEO_DEVICE}',
-                f'--host={USTREAMER_HOST}',
-                f'--port={USTREAMER_PORT}',
-                f'--resolution={RESOLUTION}',
-                f'--desired-fps={DESIRED_FPS}',
-                f'--quality={JPEG_QUALITY}',
-                '--workers=2',
-                '--slowdown',
-            ]
-            logger.info('Arrancando ustreamer: %s', ' '.join(cmd))
-            log_path = '/dev/shm/johanfer-ustreamer.log'
-            try:
-                log_fh = open(log_path, 'wb')
-            except OSError:
-                log_fh = None
-            try:
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=log_fh if log_fh is not None else subprocess.DEVNULL,
-                )
-            except OSError as exc:
-                if log_fh is not None:
-                    log_fh.close()
-                self._fail(f'No se pudo arrancar ustreamer: {exc}')
-                self._power_off_usb()
-                return
-            finally:
-                if log_fh is not None:
-                    log_fh.close()
-
-            with self._lock:
-                self._proc = proc
-
-            # Esperar a que ustreamer responda en /state con la cámara online
-            ready_deadline = time.monotonic() + 6.0
-            ready = False
-            while time.monotonic() < ready_deadline:
-                if proc.poll() is not None:
-                    break
-                if _ustreamer_online():
-                    ready = True
-                    break
-                time.sleep(0.3)
-
-            if not ready:
-                stderr_tail = ''
-                try:
-                    with open(log_path, 'rb') as fh:
-                        stderr_tail = fh.read().decode('utf-8', errors='replace')[-300:]
-                except OSError:
-                    pass
-                self._terminate_ustreamer()
-                self._power_off_usb()
-                self._fail(f'La cámara no respondió a tiempo. {stderr_tail}'.strip())
-                return
-
-            with self._lock:
-                if not self._viewers:
-                    # El visor cerró mientras arrancaba
-                    self._shutdown_after = time.monotonic() + LEAVE_GRACE_SECONDS
-                self._state = 'on'
-                self._started_at = time.monotonic()
-            logger.info('Cámara lista y transmitiendo en %s:%s.', USTREAMER_HOST, USTREAMER_PORT)
+            ok = self._ensure_camera_online_locked()
+            if ok:
+                with self._lock:
+                    if not self._viewers and not self._motion_checking:
+                        self._shutdown_after = time.monotonic() + LEAVE_GRACE_SECONDS
 
     def _stop_camera(self):
         with self._op_lock:
             with self._lock:
-                if self._viewers and not self._stop_event.is_set():
-                    # Llegó un visor justo antes de apagar
+                if (self._viewers or self._motion_checking) and not self._stop_event.is_set():
                     return
                 self._state = 'stopping'
                 self._started_at = None
@@ -303,6 +474,121 @@ class CameraManager:
                     self._last_error = ''
             logger.info('Cámara detenida y puertos USB apagados.')
 
+    def _run_motion_check(self, manual=False):
+        """Enciende la cámara si hace falta, busca movimiento y guarda ráfaga si hubo cambios."""
+        logger.info('Iniciando revisión de movimiento (%s)...', 'manual' if manual else 'programada')
+        turned_on_for_check = False
+        try:
+            if not HAS_IMAGE_LIBS:
+                raise RuntimeError('Pillow/NumPy no están disponibles en el entorno del demonio.')
+
+            with self._op_lock:
+                was_already_on = (
+                    self._state == 'on'
+                    and self._proc is not None
+                    and self._proc.poll() is None
+                )
+                if not self._ensure_camera_online_locked():
+                    raise RuntimeError(self._last_error or 'No se pudo encender la cámara.')
+                turned_on_for_check = not was_already_on
+
+            # Dar tiempo al auto-balance de exposición si la cámara acaba de encenderse
+            if turned_on_for_check:
+                time.sleep(2.2)
+
+            # Cargar referencia de la revisión anterior (si existe)
+            prev_ref_arr = None
+            if REF_FRAME_PATH.is_file():
+                try:
+                    prev_ref_arr = _frame_to_array(REF_FRAME_PATH.read_bytes())
+                except Exception:
+                    prev_ref_arr = None
+
+            # Tomar 5 fotogramas en ~5 segundos para detectar movimiento en vivo
+            samples = []
+            for idx in range(5):
+                if self._stop_event.is_set():
+                    return
+                raw = _fetch_snapshot()
+                arr = _frame_to_array(raw)
+                samples.append((raw, arr))
+                if idx < 4:
+                    time.sleep(1.1)
+
+            live_max = 0.0
+            for i in range(1, len(samples)):
+                score = _diff_percent(samples[i - 1][1], samples[i][1], normalize_brightness=False)
+                if score > live_max:
+                    live_max = score
+
+            ref_score = 0.0
+            if prev_ref_arr is not None:
+                ref_score = _diff_percent(prev_ref_arr, samples[-1][1], normalize_brightness=True)
+
+            detected = (
+                live_max >= MOTION_LIVE_PCT_THRESHOLD
+                or ref_score >= MOTION_REF_PCT_THRESHOLD
+            )
+            best_score = max(live_max, ref_score)
+            logger.info(
+                'Revisión completada: live=%.2f%% (umbral %.2f%%), ref=%.2f%% (umbral %.2f%%) -> %s',
+                live_max, MOTION_LIVE_PCT_THRESHOLD, ref_score, MOTION_REF_PCT_THRESHOLD,
+                'MOVIMIENTO' if detected else 'sin cambios',
+            )
+
+            # Actualizar imagen de referencia para la próxima revisión
+            self._ensure_capture_dir()
+            try:
+                REF_FRAME_PATH.write_bytes(samples[-1][0])
+            except OSError:
+                pass
+
+            saved_files = []
+            if detected or (manual and prev_ref_arr is None):
+                day_dir = CAPTURE_DIR / _today_str()
+                day_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now().astimezone().strftime('%H-%M-%S')
+                reason = 'mov' if live_max >= MOTION_LIVE_PCT_THRESHOLD else 'cam'
+                # Guardar el último fotograma de muestra + ráfaga adicional
+                burst = [samples[-1][0]]
+                for _ in range(max(0, MOTION_BURST_COUNT - 1)):
+                    time.sleep(1.1)
+                    burst.append(_fetch_snapshot())
+                for n, jpg in enumerate(burst, start=1):
+                    fname = f'{stamp}_{reason}_{n}.jpg'
+                    (day_dir / fname).write_bytes(jpg)
+                    saved_files.append(fname)
+                self._prune_old_days()
+                logger.info('Guardadas %d capturas en %s: %s', len(saved_files), day_dir.name, ', '.join(saved_files))
+
+            now_iso = _iso_now()
+            with self._lock:
+                self._motion_last_check_at = now_iso
+                self._motion_last_score = best_score
+                if saved_files:
+                    self._motion_last_motion_at = now_iso
+                    self._motion_last_result = 'motion_captured'
+                else:
+                    self._motion_last_result = 'no_motion'
+                if self._motion_enabled:
+                    self._motion_next_check_mono = time.monotonic() + MOTION_INTERVAL_SECONDS
+
+        except Exception as exc:
+            logger.error('Error en revisión de movimiento: %s', exc)
+            with self._lock:
+                self._motion_last_check_at = _iso_now()
+                self._motion_last_result = 'error'
+                self._last_error = str(exc)
+        finally:
+            should_power_off = False
+            with self._lock:
+                self._motion_checking = False
+                self._prune_expired_locked()
+                if not self._viewers:
+                    should_power_off = True
+            if should_power_off:
+                self._stop_camera()
+
     def _terminate_ustreamer(self):
         with self._lock:
             proc = self._proc
@@ -316,11 +602,6 @@ class CameraManager:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=2)
-        if proc.stderr:
-            try:
-                proc.stderr.close()
-            except OSError:
-                pass
 
     def _power_off_usb(self):
         _sudo_write(USB_UNBIND_PATH, USB_HUB_ID)
@@ -340,7 +621,6 @@ manager = CameraManager()
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        # Evitar ruido en journald con cada heartbeat cada 15 s
         return
 
     def _send_json(self, payload, status=200):
@@ -390,6 +670,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(manager.stop_now())
             return
 
+        if self.path == '/motion':
+            if 'enabled' not in data:
+                self._send_json({'error': 'missing_enabled'}, status=400)
+                return
+            self._send_json(manager.set_motion_enabled(bool(data['enabled'])))
+            return
+
+        if self.path == '/motion/check':
+            self._send_json(manager.trigger_motion_check_now())
+            return
+
         self._send_json({'error': 'not_found'}, status=404)
 
 
@@ -403,7 +694,7 @@ def main():
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    logger.info('Demonio de cámara escuchando en http://%s:%s', HOST, PORT)
+    logger.info('Demonio de cámara escuchando en http://%s:%s (PIL=%s)', HOST, PORT, HAS_IMAGE_LIBS)
     try:
         server.serve_forever()
     finally:

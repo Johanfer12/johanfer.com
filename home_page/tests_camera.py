@@ -1,8 +1,10 @@
 import json
+from pathlib import Path
+import tempfile
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from home_page.models import VisitLog
 
@@ -28,6 +30,11 @@ class CameraViewsTests(TestCase):
 
         self.assertEqual(self.client.get('/camara/auth/').status_code, 401)
         self.assertEqual(self.client.get('/camara/estado/').status_code, 401)
+        self.assertEqual(self.client.get('/camara/galeria/').status_code, 401)
+        self.assertEqual(
+            self.client.get('/camara/galeria/foto/2026-12-23/10-00-00_mov_1.jpg/').status_code,
+            401,
+        )
         self.assertEqual(
             self.client.post('/camara/heartbeat/', {'viewer_id': 'abc'}).status_code,
             401,
@@ -37,6 +44,15 @@ class CameraViewsTests(TestCase):
             401,
         )
         self.assertEqual(self.client.post('/camara/apagar/').status_code, 401)
+        self.assertEqual(
+            self.client.post('/camara/movimiento/', {'enabled': 'true'}).status_code,
+            401,
+        )
+        self.assertEqual(self.client.post('/camara/movimiento/revisar/').status_code, 401)
+        self.assertEqual(
+            self.client.post('/camara/galeria/eliminar/', {'day': '2026-12-23'}).status_code,
+            401,
+        )
 
     def test_regular_user_cannot_access_camera(self):
         self.client.force_login(self.regular_user)
@@ -44,18 +60,19 @@ class CameraViewsTests(TestCase):
         self.assertEqual(resp.status_code, 302)
         self.assertEqual(self.client.get('/camara/auth/').status_code, 401)
         self.assertEqual(self.client.get('/camara/estado/').status_code, 401)
+        self.assertEqual(self.client.get('/camara/galeria/').status_code, 401)
 
     def test_superuser_can_open_camera_and_auth_returns_204(self):
         self.client.force_login(self.superuser)
         resp = self.client.get('/camara/')
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, 'id="camera-app"')
+        self.assertContains(resp, 'GatoVisión')
         self.assertContains(resp, 'noindex, nofollow')
 
         auth_resp = self.client.get('/camara/auth/')
         self.assertEqual(auth_resp.status_code, 204)
 
-        # VisitLogMiddleware debe omitir /camara/
         self.assertEqual(VisitLog.objects.filter(path__startswith='/camara/').count(), 0)
 
     def test_header_camera_link_only_visible_to_superuser(self):
@@ -98,3 +115,65 @@ class CameraViewsTests(TestCase):
         stop_resp = self.client.post('/camara/apagar/')
         self.assertEqual(stop_resp.status_code, 200)
         mock_call.assert_called_with('POST', '/stop', {})
+
+        motion_resp = self.client.post(
+            '/camara/movimiento/',
+            data=json.dumps({'enabled': True}),
+            content_type='application/json',
+        )
+        self.assertEqual(motion_resp.status_code, 200)
+        mock_call.assert_called_with('POST', '/motion', {'enabled': True})
+
+        check_resp = self.client.post('/camara/movimiento/revisar/')
+        self.assertEqual(check_resp.status_code, 200)
+        mock_call.assert_called_with('POST', '/motion/check', {})
+
+    def test_private_gallery_list_serve_and_delete(self):
+        self.client.force_login(self.superuser)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            day1 = base / '2026-12-22'
+            day2 = base / '2026-12-23'
+            day1.mkdir()
+            day2.mkdir()
+            (day1 / '18-00-01_mov_1.jpg').write_bytes(b'\xff\xd8\xff\xd9')
+            (day2 / '09-30-05_cam_1.jpg').write_bytes(b'\xff\xd8\xff\xd9')
+            (day2 / '09-30-06_mov_2.jpg').write_bytes(b'\xff\xd8\xff\xd9')
+            (base / 'config.json').write_text('{}', encoding='utf-8')
+
+            with override_settings(CAM_CAPTURE_DIR=tmpdir):
+                list_resp = self.client.get('/camara/galeria/')
+                self.assertEqual(list_resp.status_code, 200)
+                data = list_resp.json()
+                self.assertEqual(data['total_photos'], 3)
+                self.assertEqual([d['date'] for d in data['days']], ['2026-12-23', '2026-12-22'])
+                self.assertEqual(data['days'][0]['count'], 2)
+
+                # Servir foto válida
+                photo_resp = self.client.get('/camara/galeria/foto/2026-12-23/09-30-05_cam_1.jpg/')
+                self.assertEqual(photo_resp.status_code, 200)
+                self.assertEqual(photo_resp['Content-Type'], 'image/jpeg')
+                self.assertIn('private', photo_resp['Cache-Control'])
+                photo_resp.close()
+
+                # Rechazar nombres inválidos / traversal
+                bad_resp = self.client.get('/camara/galeria/foto/2026-12-23/config.json/')
+                self.assertEqual(bad_resp.status_code, 404)
+
+                # Borrar una sola foto
+                del_one = self.client.post(
+                    '/camara/galeria/eliminar/',
+                    data=json.dumps({'day': '2026-12-23', 'filename': '09-30-05_cam_1.jpg'}),
+                    content_type='application/json',
+                )
+                self.assertEqual(del_one.status_code, 200)
+                self.assertFalse((day2 / '09-30-05_cam_1.jpg').exists())
+
+                # Borrar un día completo
+                del_day = self.client.post(
+                    '/camara/galeria/eliminar/',
+                    data=json.dumps({'day': '2026-12-22'}),
+                    content_type='application/json',
+                )
+                self.assertEqual(del_day.status_code, 200)
+                self.assertFalse(day1.exists())

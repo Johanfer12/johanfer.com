@@ -18,6 +18,10 @@
     data-heartbeat-url="{% url 'home_page:camera_heartbeat' %}"
     data-leave-url="{% url 'home_page:camera_leave' %}"
     data-stop-url="{% url 'home_page:camera_stop' %}"
+    data-motion-url="{% url 'home_page:camera_motion_toggle' %}"
+    data-motion-check-url="{% url 'home_page:camera_motion_check' %}"
+    data-gallery-url="{% url 'home_page:camera_gallery' %}"
+    data-gallery-delete-url="{% url 'home_page:camera_gallery_delete' %}"
     data-stream-url="/camara/stream/"
     data-snapshot-url="/camara/snapshot/"
 >
@@ -33,7 +37,17 @@
                 <span class="camera-meta-chip" id="cam-usb-chip">USB: comprobando</span>
                 <span class="camera-meta-chip" id="cam-viewers-chip" hidden>1 visor</span>
             </div>
-            <span class="camera-clock" id="cam-clock" aria-live="off"></span>
+
+            <div class="camera-status-right">
+                <label class="motion-switch" title="Revisa cada 30 min si hay cambios y guarda capturas">
+                    <input type="checkbox" id="motion-toggle">
+                    <span class="motion-switch-track" aria-hidden="true">
+                        <span class="motion-switch-thumb"></span>
+                    </span>
+                    <span class="motion-switch-label" id="motion-switch-label">Sensor 30 min</span>
+                </label>
+                <span class="camera-clock" id="cam-clock" aria-live="off"></span>
+            </div>
         </div>
 
         <div class="camera-stage" id="cam-stage">
@@ -56,15 +70,61 @@
             <div class="camera-controls-group">
                 <button type="button" class="btn btn--primary" id="btn-toggle">Pausar</button>
                 <button type="button" class="btn btn--secondary" id="btn-snapshot" disabled>Tomar foto</button>
+                <button type="button" class="btn btn--secondary" id="btn-gallery">
+                    Galería <span class="btn-badge" id="gallery-badge" hidden>0</span>
+                </button>
                 <button type="button" class="btn btn--secondary" id="btn-fullscreen" disabled>Pantalla completa</button>
             </div>
             <button type="button" class="btn btn--danger" id="btn-power-off">Apagar USB ahora</button>
         </div>
 
-        <p class="camera-footnote">
+        <p class="camera-footnote" id="cam-footnote">
             Al cerrar la pestaña o bloquear el teléfono, la cámara y los puertos USB se apagan automáticamente tras unos segundos de inactividad.
         </p>
     </section>
+
+    {# Modal de galería por días #}
+    <div class="cam-modal" id="gallery-modal" role="dialog" aria-modal="true" aria-labelledby="gallery-modal-title" hidden>
+        <div class="cam-modal-backdrop" data-close-gallery></div>
+        <div class="cam-modal-panel" role="document">
+            <div class="cam-modal-header">
+                <div>
+                    <h2 id="gallery-modal-title">Galería de GatoVisión</h2>
+                    <p class="cam-modal-sub" id="gallery-motion-status">Sensor de movimiento apagado</p>
+                </div>
+                <div class="cam-modal-header-actions">
+                    <button type="button" class="btn btn--secondary btn--sm" id="btn-motion-check">Revisar ahora</button>
+                    <button type="button" class="btn btn--danger btn--sm" id="btn-delete-day" hidden>Borrar día</button>
+                    <button type="button" class="cam-modal-close" data-close-gallery aria-label="Cerrar galería">&times;</button>
+                </div>
+            </div>
+
+            <div class="gallery-days" id="gallery-days" role="tablist" aria-label="Días con capturas"></div>
+
+            <div class="gallery-body" id="gallery-body">
+                <p class="gallery-empty" id="gallery-empty">Aún no hay capturas guardadas por el sensor.</p>
+                <div class="gallery-grid" id="gallery-grid"></div>
+            </div>
+        </div>
+    </div>
+
+    {# Lightbox para ampliar una captura #}
+    <div class="cam-lightbox" id="cam-lightbox" role="dialog" aria-modal="true" aria-label="Foto ampliada" hidden>
+        <div class="cam-lightbox-backdrop" data-close-lightbox></div>
+        <div class="cam-lightbox-content">
+            <button type="button" class="cam-lightbox-close" data-close-lightbox aria-label="Cerrar">&times;</button>
+            <button type="button" class="cam-lightbox-nav cam-lightbox-prev" id="lightbox-prev" aria-label="Anterior">&#8249;</button>
+            <img id="lightbox-img" alt="Captura de GatoVisión">
+            <button type="button" class="cam-lightbox-nav cam-lightbox-next" id="lightbox-next" aria-label="Siguiente">&#8250;</button>
+            <div class="cam-lightbox-bar">
+                <span id="lightbox-caption"></span>
+                <div class="cam-lightbox-actions">
+                    <a class="btn btn--secondary btn--sm" id="lightbox-download" download>Descargar</a>
+                    <button type="button" class="btn btn--danger btn--sm" id="lightbox-delete">Borrar</button>
+                </div>
+            </div>
+        </div>
+    </div>
 </main>
 {% endblock %}
 {% block scripts %}

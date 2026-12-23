@@ -1,12 +1,13 @@
 [Unit]
-Description=Johanfer USB webcam on-demand daemon (ustreamer + USB bus power)
+Description=Johanfer USB webcam on-demand daemon (ustreamer + USB bus power + motion sensor)
 After=network.target
 
 [Service]
 Type=simple
 User=johan
 Group=video
-ExecStart=/usr/bin/python3 /usr/local/bin/johanfer-cam-daemon
+Environment="TZ=America/Bogota"
+ExecStart=/home/johan/My_Bookshelf/env/bin/python /usr/local/bin/johanfer-cam-daemon
 Restart=always
 RestartSec=3
 
