@@ -805,10 +805,13 @@ class Handler(BaseHTTPRequestHandler):
                     '-r', str(AUDIO_RATE),
                     '-c', '1',
                     '-t', 'raw',
+                    '--buffer-time=80000',
+                    '--period-time=20000',
                     '-q',
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                bufsize=0,
             )
             self.send_response(200)
             self.send_header('Content-Type', 'audio/wav')
@@ -817,8 +820,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(_wav_stream_header(AUDIO_RATE, 1, 16))
             self.wfile.flush()
 
+            fd = proc.stdout.fileno()
             while True:
-                chunk = proc.stdout.read(4096)
+                chunk = os.read(fd, 1280)  # ~40 ms a 16 kHz mono 16-bit
                 if not chunk:
                     break
                 self.wfile.write(chunk)

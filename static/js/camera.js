@@ -75,6 +75,8 @@
     let streamActive = false;
     let audioOn = false;
     let audioAvailable = false;
+    let audioCtx = null;
+    let audioAbort = null;
     let heartbeatTimer = null;
     let pollTimer = null;
     let reconnectTimer = null;
@@ -128,24 +130,121 @@
 
     function stopLiveAudio() {
         audioOn = false;
+        if (audioAbort) {
+            audioAbort.abort();
+            audioAbort = null;
+        }
+        if (audioCtx) {
+            audioCtx.close().catch(() => {});
+            audioCtx = null;
+        }
         liveAudioEl.pause();
         liveAudioEl.removeAttribute('src');
-        liveAudioEl.load();
         btnAudio.textContent = '🔇 Audio';
         btnAudio.setAttribute('aria-pressed', 'false');
         btnAudio.classList.remove('btn--audio-on');
     }
 
-    function startLiveAudio() {
+    async function startLiveAudio() {
         if (!streamActive || paused) return;
+        stopLiveAudio();
+
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx || !window.ReadableStream) {
+            // Fallback para navegadores muy antiguos
+            audioOn = true;
+            btnAudio.textContent = '🔊 Audio';
+            btnAudio.setAttribute('aria-pressed', 'true');
+            btnAudio.classList.add('btn--audio-on');
+            liveAudioEl.src = `${urls.audio}?t=${Date.now()}`;
+            liveAudioEl.play().catch(() => stopLiveAudio());
+            return;
+        }
+
+        const SAMPLE_RATE = 16000;
+        const JITTER_BUFFER_S = 0.08;
+        const MAX_LAG_S = 0.4;
+
         audioOn = true;
         btnAudio.textContent = '🔊 Audio';
         btnAudio.setAttribute('aria-pressed', 'true');
         btnAudio.classList.add('btn--audio-on');
-        liveAudioEl.src = `${urls.audio}?t=${Date.now()}`;
-        liveAudioEl.play().catch(() => {
-            stopLiveAudio();
-        });
+
+        const controller = new AbortController();
+        audioAbort = controller;
+        const ctx = new AudioCtx({ sampleRate: SAMPLE_RATE });
+        audioCtx = ctx;
+        if (ctx.state === 'suspended') {
+            await ctx.resume().catch(() => {});
+        }
+
+        try {
+            const resp = await fetch(`${urls.audio}?t=${Date.now()}`, {
+                credentials: 'same-origin',
+                cache: 'no-store',
+                signal: controller.signal,
+            });
+            if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+
+            const reader = resp.body.getReader();
+            let headerSkipped = 0;
+            let leftoverByte = null;
+            let nextPlayTime = ctx.currentTime + JITTER_BUFFER_S;
+
+            while (audioOn && !controller.signal.aborted) {
+                const { value, done } = await reader.read();
+                if (done || !value) break;
+
+                let chunk = value;
+                if (headerSkipped < 44) {
+                    const need = 44 - headerSkipped;
+                    if (chunk.byteLength <= need) {
+                        headerSkipped += chunk.byteLength;
+                        continue;
+                    }
+                    chunk = chunk.subarray(need);
+                    headerSkipped = 44;
+                }
+
+                if (leftoverByte !== null) {
+                    const merged = new Uint8Array(chunk.byteLength + 1);
+                    merged[0] = leftoverByte;
+                    merged.set(chunk, 1);
+                    chunk = merged;
+                    leftoverByte = null;
+                }
+
+                if (chunk.byteLength % 2 === 1) {
+                    leftoverByte = chunk[chunk.byteLength - 1];
+                    chunk = chunk.subarray(0, chunk.byteLength - 1);
+                }
+
+                const sampleCount = chunk.byteLength / 2;
+                if (sampleCount === 0) continue;
+
+                const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+                const audioBuf = ctx.createBuffer(1, sampleCount, SAMPLE_RATE);
+                const channel = audioBuf.getChannelData(0);
+                for (let i = 0; i < sampleCount; i++) {
+                    channel[i] = view.getInt16(i * 2, true) / 32768;
+                }
+
+                const now = ctx.currentTime;
+                if (nextPlayTime < now + 0.02 || nextPlayTime - now > MAX_LAG_S) {
+                    nextPlayTime = now + JITTER_BUFFER_S;
+                }
+
+                const src = ctx.createBufferSource();
+                src.buffer = audioBuf;
+                src.connect(ctx.destination);
+                src.start(nextPlayTime);
+                nextPlayTime += audioBuf.duration;
+            }
+        } catch (_err) {
+            if (audioOn && !controller.signal.aborted) {
+                stopLiveAudio();
+            }
+        }
     }
 
     function updateMotionUI(motion) {
