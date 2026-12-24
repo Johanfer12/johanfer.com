@@ -27,6 +27,7 @@ urlpatterns = [
     path('camara/movimiento/revisar/', camera.camera_motion_check, name='camera_motion_check'),
     path('camara/galeria/', camera.camera_gallery, name='camera_gallery'),
     path('camara/galeria/foto/<str:day>/<str:filename>/', camera.camera_gallery_photo, name='camera_gallery_photo'),
+    path('camara/galeria/audio/<str:day>/<str:filename>/', camera.camera_gallery_audio, name='camera_gallery_audio'),
     path('camara/galeria/eliminar/', camera.camera_gallery_delete, name='camera_gallery_delete'),
     path('bookshelf/stats/', views.stats, name='stats'),
     path('retos/', views.retos, name='retos'),

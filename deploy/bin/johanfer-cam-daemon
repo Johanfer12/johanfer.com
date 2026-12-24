@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Demonio local para GatoVisión (webcam USB bajo demanda + sensor de movimiento).
+"""Demonio local para GatoVisión (webcam USB + micrófono + sensor adaptativo).
 
-Escucha únicamente en 127.0.0.1:8091 (Django le habla por HTTP local).
-- Cuando llega un heartbeat de un visor autenticado, enciende el bus USB,
-  arranca ustreamer en 127.0.0.1:8090 y lo apaga al quedarse sin visores.
-- Cuando el sensor de movimiento está activo, cada MOTION_INTERVAL_SECONDS
-  (30 min por defecto) enciende brevemente la cámara, analiza cambios en la
-  imagen y, si detecta movimiento o cambios respecto a la revisión anterior,
-  guarda una ráfaga de capturas JPEG organizadas por día en CAPTURE_DIR
-  (fuera de /media/ para que nunca sean públicas) y vuelve a apagar el USB
-  si no hay nadie mirando en vivo.
+Escucha únicamente en 127.0.0.1:8091 (Django y Nginx le hablan en local).
+- Video en vivo: enciende el bus USB y ustreamer (127.0.0.1:8090) bajo demanda.
+- Audio en vivo (`GET /audio`): transmite WAV mono 16 kHz desde el micrófono USB
+  de la cámara solo mientras el usuario activa el botón de audio.
+- Sensor cada 30 min (adaptativo):
+  * Sin cambios: guarda 1 foto de control (`ctrl`).
+  * Cambio estático vs hace 30 min: guarda 3 fotos (`cam`).
+  * Movimiento activo en vivo: ráfaga dinámica de 6 a 12 fotos (`mov`).
+  * En paralelo graba 8 s de audio del micrófono; si detecta sonido/maullidos
+    (o movimiento activo), guarda un clip WAV junto a la ráfaga.
 """
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,11 +21,13 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
 import time
 from urllib.request import urlopen
+import wave
 
 try:
     import numpy as np
@@ -44,6 +47,8 @@ PORT = int(os.getenv('CAM_DAEMON_PORT', '8091'))
 USTREAMER_HOST = os.getenv('CAM_USTREAMER_HOST', '127.0.0.1')
 USTREAMER_PORT = int(os.getenv('CAM_USTREAMER_PORT', '8090'))
 VIDEO_DEVICE = os.getenv('CAM_VIDEO_DEVICE', '/dev/video0')
+AUDIO_DEVICE = os.getenv('CAM_AUDIO_DEVICE', 'plughw:CARD=CAMERA,DEV=0')
+AUDIO_RATE = int(os.getenv('CAM_AUDIO_RATE', '16000'))
 RESOLUTION = os.getenv('CAM_RESOLUTION', '640x480')
 DESIRED_FPS = os.getenv('CAM_FPS', '10')
 JPEG_QUALITY = os.getenv('CAM_QUALITY', '80')
@@ -57,24 +62,29 @@ USB_BIND_PATH = '/sys/bus/usb/drivers/usb/bind'
 USB_UNBIND_PATH = '/sys/bus/usb/drivers/usb/unbind'
 USB_HUB_ID = '1-1'
 
-# Segundos sin heartbeat antes de considerar que un visor cerró sin avisar.
 HEARTBEAT_TIMEOUT_SECONDS = int(os.getenv('CAM_HEARTBEAT_TIMEOUT', '45'))
-# Margen tras el último `leave` para no apagar el USB en una recarga de página.
 LEAVE_GRACE_SECONDS = int(os.getenv('CAM_LEAVE_GRACE', '12'))
 WATCHDOG_INTERVAL_SECONDS = 3
 
-# Sensor de movimiento: revisión periódica cada 30 minutos.
+# Sensor de movimiento adaptativo (cada 30 minutos).
 MOTION_INTERVAL_SECONDS = int(os.getenv('CAM_MOTION_INTERVAL', '1800'))
-MOTION_BURST_COUNT = int(os.getenv('CAM_MOTION_BURST', '3'))
 MOTION_RETENTION_DAYS = int(os.getenv('CAM_RETENTION_DAYS', '14'))
-# Umbral de cambio entre fotogramas seguidos (% de píxeles con diff > 22).
 MOTION_LIVE_PCT_THRESHOLD = float(os.getenv('CAM_MOTION_LIVE_PCT', '1.4'))
-# Umbral frente a la referencia de hace 30 min (tras normalizar brillo).
 MOTION_REF_PCT_THRESHOLD = float(os.getenv('CAM_MOTION_REF_PCT', '4.5'))
+
+# Fotogramas adaptativos según tipo de evento
+FRAMES_CONTROL = 1
+FRAMES_STATIC_CHANGE = 3
+FRAMES_LIVE_MIN = 6
+FRAMES_LIVE_MAX = 12
+
+# Audio: grabación paralela durante cada revisión de 30 min
+AUDIO_CLIP_SECONDS = int(os.getenv('CAM_AUDIO_CLIP_SECONDS', '8'))
+# Umbral sobre el percentil 98 de amplitud (0..32768) tras descartar 0.35 s iniciales
+AUDIO_SOUND_P98_THRESHOLD = float(os.getenv('CAM_AUDIO_P98_THRESHOLD', '1400'))
 
 
 def _sudo_write(path, value):
-    """Escribe `value` en un fichero sysfs usando sudo tee."""
     result = subprocess.run(
         ['sudo', '-n', '/usr/bin/tee', path],
         input=f'{value}\n'.encode('utf-8'),
@@ -110,7 +120,6 @@ def _fetch_snapshot(timeout=3.0):
 
 
 def _frame_to_array(jpeg_bytes):
-    """Convierte un JPEG a matriz float32 160x120 en escala de grises suavizada."""
     with Image.open(BytesIO(jpeg_bytes)) as img:
         small = img.convert('L').resize((160, 120), Image.Resampling.BILINEAR)
         blurred = small.filter(ImageFilter.GaussianBlur(radius=1.4))
@@ -125,6 +134,63 @@ def _diff_percent(arr_a, arr_b, *, normalize_brightness=False, pixel_threshold=2
         a, b = arr_a, arr_b
     diff = np.abs(a - b)
     return float(np.mean(diff > pixel_threshold) * 100.0)
+
+
+def _wav_stream_header(sample_rate=AUDIO_RATE, channels=1, bits_per_sample=16):
+    """Cabecera RIFF WAV de longitud abierta para streaming continuo en <audio>."""
+    byte_rate = sample_rate * channels * (bits_per_sample // 8)
+    block_align = channels * (bits_per_sample // 8)
+    # 0x7FFFFF00 permite que todos los navegadores reproduzcan el flujo continuo.
+    data_size = 0x7FFFFF00
+    riff_size = data_size + 36
+    return struct.pack(
+        '<4sI4s4sIHHIIHH4sI',
+        b'RIFF',
+        riff_size,
+        b'WAVE',
+        b'fmt ',
+        16,
+        1,  # PCM
+        channels,
+        sample_rate,
+        byte_rate,
+        block_align,
+        bits_per_sample,
+        b'data',
+        data_size,
+    )
+
+
+def _analyze_wav_sound(wav_path):
+    """Devuelve (has_sound: bool, p98_level: float) analizando la amplitud del WAV."""
+    if not HAS_IMAGE_LIBS or not wav_path.is_file():
+        return False, 0.0
+    try:
+        with wave.open(str(wav_path), 'rb') as wf:
+            rate = wf.getframerate()
+            frames = wf.readframes(wf.getnframes())
+        if not frames:
+            return False, 0.0
+        samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
+        # Ignorar los primeros 0.35 s (chasquido inicial al activar el micrófono USB)
+        skip = int(rate * 0.35)
+        if len(samples) > skip + 100:
+            samples = samples[skip:]
+        # Quitar offset DC
+        samples = samples - float(np.mean(samples))
+        p98 = float(np.percentile(np.abs(samples), 98))
+        return p98 >= AUDIO_SOUND_P98_THRESHOLD, p98
+    except Exception as exc:
+        logger.warning('No se pudo analizar WAV %s: %s', wav_path, exc)
+        return False, 0.0
+
+
+def _audio_card_present():
+    try:
+        with open('/proc/asound/cards', 'r', encoding='utf-8') as fh:
+            return 'CAMERA' in fh.read()
+    except OSError:
+        return False
 
 
 def _iso_now():
@@ -145,6 +211,7 @@ class CameraManager:
         self._viewers = {}  # viewer_id -> last_seen monotonic
         self._shutdown_after = None
         self._proc = None
+        self._audio_clients = 0
         self._stop_event = threading.Event()
 
         # Estado del sensor de movimiento
@@ -153,7 +220,7 @@ class CameraManager:
         self._motion_last_check_at = ''
         self._motion_next_check_mono = None
         self._motion_last_motion_at = ''
-        self._motion_last_result = ''  # '' | 'no_motion' | 'motion_captured' | 'error'
+        self._motion_last_result = ''
         self._motion_last_score = 0.0
 
         self._ensure_capture_dir()
@@ -196,7 +263,12 @@ class CameraManager:
         day_dir = CAPTURE_DIR / _today_str()
         if not day_dir.is_dir():
             return 0
-        return sum(1 for p in day_dir.iterdir() if p.is_file() and p.suffix.lower() == '.jpg')
+        # Contar eventos distintos (prefijo HH-MM-SS) del día
+        events = set()
+        for p in day_dir.iterdir():
+            if p.is_file() and p.suffix.lower() == '.jpg':
+                events.add(p.stem.split('_')[0])
+        return len(events)
 
     def _prune_old_days(self):
         cutoff = (datetime.now().astimezone() - timedelta(days=MOTION_RETENTION_DAYS)).strftime('%Y-%m-%d')
@@ -223,6 +295,7 @@ class CameraManager:
             viewers = len(self._viewers)
             last_error = self._last_error
             proc_alive = self._proc is not None and self._proc.poll() is None
+            audio_clients = self._audio_clients
             motion_info = {
                 'enabled': self._motion_enabled,
                 'available': HAS_IMAGE_LIBS,
@@ -247,6 +320,8 @@ class CameraManager:
         return {
             'state': state,
             'usb_on': _read_usb_power(),
+            'audio_available': _audio_card_present(),
+            'audio_clients': audio_clients,
             'viewers': viewers,
             'uptime_s': uptime,
             'idle_timeout_s': HEARTBEAT_TIMEOUT_SECONDS,
@@ -254,6 +329,17 @@ class CameraManager:
             'last_error': last_error,
             'motion': motion_info,
         }
+
+    def acquire_live_audio(self):
+        with self._lock:
+            if self._state != 'on' or self._audio_clients > 0:
+                return False
+            self._audio_clients += 1
+            return True
+
+    def release_live_audio(self):
+        with self._lock:
+            self._audio_clients = max(0, self._audio_clients - 1)
 
     def set_motion_enabled(self, enabled):
         enabled = bool(enabled)
@@ -349,7 +435,6 @@ class CameraManager:
                 self._stop_camera()
 
     def _ensure_camera_online_locked(self):
-        """Enciende USB + ustreamer si no están activos. Llamar con self._op_lock."""
         with self._lock:
             if self._state == 'on' and self._proc and self._proc.poll() is None and _ustreamer_online():
                 return True
@@ -475,9 +560,11 @@ class CameraManager:
             logger.info('Cámara detenida y puertos USB apagados.')
 
     def _run_motion_check(self, manual=False):
-        """Enciende la cámara si hace falta, busca movimiento y guarda ráfaga si hubo cambios."""
-        logger.info('Iniciando revisión de movimiento (%s)...', 'manual' if manual else 'programada')
+        """Revisión adaptativa cada 30 min: 1 foto de control, 3 en cambio, 6-12 en movimiento + audio."""
+        logger.info('Iniciando revisión adaptativa (%s)...', 'manual' if manual else 'programada')
         turned_on_for_check = False
+        tmp_wav = Path('/dev/shm/gatovision_check.wav')
+        audio_proc = None
         try:
             if not HAS_IMAGE_LIBS:
                 raise RuntimeError('Pillow/NumPy no están disponibles en el entorno del demonio.')
@@ -492,11 +579,33 @@ class CameraManager:
                     raise RuntimeError(self._last_error or 'No se pudo encender la cámara.')
                 turned_on_for_check = not was_already_on
 
-            # Dar tiempo al auto-balance de exposición si la cámara acaba de encenderse
+            # Grabar audio en paralelo si el micrófono está libre
+            with self._lock:
+                live_audio_busy = self._audio_clients > 0
+            if not live_audio_busy and _audio_card_present():
+                try:
+                    tmp_wav.unlink(missing_ok=True)
+                    audio_proc = subprocess.Popen(
+                        [
+                            '/usr/bin/arecord',
+                            '-D', AUDIO_DEVICE,
+                            '-f', 'S16_LE',
+                            '-r', str(AUDIO_RATE),
+                            '-c', '1',
+                            '-d', str(AUDIO_CLIP_SECONDS),
+                            '-q',
+                            str(tmp_wav),
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except OSError as exc:
+                    logger.warning('No se pudo iniciar grabación de audio: %s', exc)
+                    audio_proc = None
+
             if turned_on_for_check:
                 time.sleep(2.2)
 
-            # Cargar referencia de la revisión anterior (si existe)
             prev_ref_arr = None
             if REF_FRAME_PATH.is_file():
                 try:
@@ -504,7 +613,7 @@ class CameraManager:
                 except Exception:
                     prev_ref_arr = None
 
-            # Tomar 5 fotogramas en ~5 segundos para detectar movimiento en vivo
+            # Tomar 5 muestras iniciales para evaluar movimiento en vivo
             samples = []
             for idx in range(5):
                 if self._stop_event.is_set():
@@ -513,7 +622,7 @@ class CameraManager:
                 arr = _frame_to_array(raw)
                 samples.append((raw, arr))
                 if idx < 4:
-                    time.sleep(1.1)
+                    time.sleep(0.95)
 
             live_max = 0.0
             for i in range(1, len(samples)):
@@ -525,61 +634,97 @@ class CameraManager:
             if prev_ref_arr is not None:
                 ref_score = _diff_percent(prev_ref_arr, samples[-1][1], normalize_brightness=True)
 
-            detected = (
-                live_max >= MOTION_LIVE_PCT_THRESHOLD
-                or ref_score >= MOTION_REF_PCT_THRESHOLD
-            )
+            live_motion = live_max >= MOTION_LIVE_PCT_THRESHOLD
+            static_change = (not live_motion) and (ref_score >= MOTION_REF_PCT_THRESHOLD)
             best_score = max(live_max, ref_score)
+
+            # Construir ráfaga adaptativa
+            if live_motion:
+                reason = 'mov'
+                # Conservar las últimas muestras activas y seguir capturando mientras siga el movimiento
+                burst = [raw for raw, _ in samples]
+                last_arr = samples[-1][1]
+                while len(burst) < FRAMES_LIVE_MAX and not self._stop_event.is_set():
+                    time.sleep(0.65)
+                    raw = _fetch_snapshot()
+                    arr = _frame_to_array(raw)
+                    step_score = _diff_percent(last_arr, arr, normalize_brightness=False)
+                    burst.append(raw)
+                    last_arr = arr
+                    if len(burst) >= FRAMES_LIVE_MIN and step_score < (MOTION_LIVE_PCT_THRESHOLD * 0.7):
+                        break
+            elif static_change:
+                reason = 'cam'
+                burst = [samples[-1][0]]
+                for _ in range(FRAMES_STATIC_CHANGE - 1):
+                    time.sleep(0.75)
+                    burst.append(_fetch_snapshot())
+            else:
+                reason = 'ctrl'
+                burst = [samples[-1][0]]
+
+            # Esperar a que termine el clip de audio paralelo (si está corriendo)
+            has_sound = False
+            sound_level = 0.0
+            if audio_proc is not None:
+                try:
+                    audio_proc.wait(timeout=AUDIO_CLIP_SECONDS + 3)
+                except subprocess.TimeoutExpired:
+                    audio_proc.terminate()
+                has_sound, sound_level = _analyze_wav_sound(tmp_wav)
+
             logger.info(
-                'Revisión completada: live=%.2f%% (umbral %.2f%%), ref=%.2f%% (umbral %.2f%%) -> %s',
-                live_max, MOTION_LIVE_PCT_THRESHOLD, ref_score, MOTION_REF_PCT_THRESHOLD,
-                'MOVIMIENTO' if detected else 'sin cambios',
+                'Revisión: tipo=%s fotos=%d live=%.2f%% ref=%.2f%% audio_p98=%.0f sonido=%s',
+                reason, len(burst), live_max, ref_score, sound_level, has_sound,
             )
 
-            # Actualizar imagen de referencia para la próxima revisión
+            # Guardar referencia para la próxima revisión
             self._ensure_capture_dir()
             try:
-                REF_FRAME_PATH.write_bytes(samples[-1][0])
+                REF_FRAME_PATH.write_bytes(burst[-1])
             except OSError:
                 pass
 
-            saved_files = []
-            if detected or (manual and prev_ref_arr is None):
-                day_dir = CAPTURE_DIR / _today_str()
-                day_dir.mkdir(parents=True, exist_ok=True)
-                stamp = datetime.now().astimezone().strftime('%H-%M-%S')
-                reason = 'mov' if live_max >= MOTION_LIVE_PCT_THRESHOLD else 'cam'
-                # Guardar el último fotograma de muestra + ráfaga adicional
-                burst = [samples[-1][0]]
-                for _ in range(max(0, MOTION_BURST_COUNT - 1)):
-                    time.sleep(1.1)
-                    burst.append(_fetch_snapshot())
-                for n, jpg in enumerate(burst, start=1):
-                    fname = f'{stamp}_{reason}_{n}.jpg'
-                    (day_dir / fname).write_bytes(jpg)
-                    saved_files.append(fname)
-                self._prune_old_days()
-                logger.info('Guardadas %d capturas en %s: %s', len(saved_files), day_dir.name, ', '.join(saved_files))
+            day_dir = CAPTURE_DIR / _today_str()
+            day_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().astimezone().strftime('%H-%M-%S')
+
+            for n, jpg in enumerate(burst, start=1):
+                fname = f'{stamp}_{reason}_{n:02d}.jpg'
+                (day_dir / fname).write_bytes(jpg)
+
+            # Guardar audio si se detectó sonido/maullido o si hubo movimiento activo
+            if tmp_wav.is_file() and (has_sound or live_motion):
+                audio_tag = 'snd' if has_sound else 'aud'
+                wav_dest = day_dir / f'{stamp}_{reason}_{audio_tag}.wav'
+                shutil.move(str(tmp_wav), str(wav_dest))
+            else:
+                tmp_wav.unlink(missing_ok=True)
+
+            self._prune_old_days()
 
             now_iso = _iso_now()
             with self._lock:
                 self._motion_last_check_at = now_iso
                 self._motion_last_score = best_score
-                if saved_files:
+                if live_motion or static_change or has_sound:
                     self._motion_last_motion_at = now_iso
                     self._motion_last_result = 'motion_captured'
                 else:
-                    self._motion_last_result = 'no_motion'
+                    self._motion_last_result = 'control_captured'
                 if self._motion_enabled:
                     self._motion_next_check_mono = time.monotonic() + MOTION_INTERVAL_SECONDS
 
         except Exception as exc:
-            logger.error('Error en revisión de movimiento: %s', exc)
+            logger.error('Error en revisión adaptativa: %s', exc)
             with self._lock:
                 self._motion_last_check_at = _iso_now()
                 self._motion_last_result = 'error'
                 self._last_error = str(exc)
         finally:
+            if audio_proc is not None and audio_proc.poll() is None:
+                audio_proc.terminate()
+            tmp_wav.unlink(missing_ok=True)
             should_power_off = False
             with self._lock:
                 self._motion_checking = False
@@ -642,9 +787,66 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return {}
 
+    def _stream_live_audio(self):
+        if not _audio_card_present() or not manager.acquire_live_audio():
+            self.send_response(503)
+            self.send_header('Content-Type', 'text/plain')
+            self.end_headers()
+            self.wfile.write(b'Audio unavailable')
+            return
+
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                [
+                    '/usr/bin/arecord',
+                    '-D', AUDIO_DEVICE,
+                    '-f', 'S16_LE',
+                    '-r', str(AUDIO_RATE),
+                    '-c', '1',
+                    '-t', 'raw',
+                    '-q',
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            self.send_response(200)
+            self.send_header('Content-Type', 'audio/wav')
+            self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+            self.end_headers()
+            self.wfile.write(_wav_stream_header(AUDIO_RATE, 1, 16))
+            self.wfile.flush()
+
+            while True:
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            if proc is not None:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                if proc.stdout:
+                    try:
+                        proc.stdout.close()
+                    except OSError:
+                        pass
+            manager.release_live_audio()
+
     def do_GET(self):
-        if self.path == '/status':
+        path = self.path.split('?', 1)[0]
+        if path == '/status':
             self._send_json(manager.status())
+            return
+        if path == '/audio':
+            self._stream_live_audio()
             return
         self._send_json({'error': 'not_found'}, status=404)
 

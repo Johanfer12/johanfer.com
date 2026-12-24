@@ -1,10 +1,8 @@
-"""Vistas privadas de GatoVisión (cámara USB bajo demanda + sensor + galería).
+"""Vistas privadas de GatoVisión (cámara USB + audio + sensor + galería).
 
 Solo accesibles para el superusuario. Hablan con el demonio local
-`johanfer-cam` (127.0.0.1:8091), que enciende los puertos USB y ustreamer
-mientras haya al menos una pestaña activa y los apaga al quedarse sin visores.
-Las capturas del sensor de movimiento se guardan fuera de /media/ y solo se
-sirven aquí tras validar la sesión del superusuario.
+`johanfer-cam` (127.0.0.1:8091). Las capturas de foto y audio se guardan fuera
+de /media/ y solo se sirven aquí tras validar la sesión del superusuario.
 """
 import json
 import logging
@@ -31,7 +29,15 @@ DEFAULT_CAPTURE_DIR = os.getenv('CAM_CAPTURE_DIR', '/home/johan/gatovision_captu
 DAEMON_TIMEOUT = 4.0
 
 DAY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+EVENT_RE = re.compile(r'^\d{2}-\d{2}-\d{2}$')
 PHOTO_RE = re.compile(r'^[0-9A-Za-z_-]+\.jpg$')
+AUDIO_RE = re.compile(r'^[0-9A-Za-z_-]+\.wav$')
+
+REASON_LABELS = {
+    'mov': 'Movimiento',
+    'cam': 'Cambio',
+    'ctrl': 'Control',
+}
 
 
 def _daemon_url(path):
@@ -87,8 +93,8 @@ def _is_superuser(request):
     return bool(user and user.is_authenticated and user.is_superuser)
 
 
-def _safe_photo_path(day, filename):
-    if not DAY_RE.match(day or '') or not PHOTO_RE.match(filename or ''):
+def _safe_media_path(day, filename, pattern):
+    if not DAY_RE.match(day or '') or not pattern.match(filename or ''):
         return None
     base = _capture_dir().resolve()
     target = (base / day / filename).resolve()
@@ -107,15 +113,14 @@ def _safe_day_path(day):
     return target
 
 
-def _parse_photo_meta(filename):
-    """Extrae hora (HH:MM:SS) y motivo (Movimiento/Cambio) del nombre HH-MM-SS_mov_1.jpg."""
-    stem = filename[:-4] if filename.lower().endswith('.jpg') else filename
+def _parse_capture_name(filename):
+    """Extrae (event_id, time_label, reason_code, reason_label) de HH-MM-SS_mov_01.jpg."""
+    stem = filename.rsplit('.', 1)[0]
     parts = stem.split('_')
-    time_label = parts[0].replace('-', ':') if parts else stem
-    reason = 'Movimiento'
-    if len(parts) >= 2 and parts[1] == 'cam':
-        reason = 'Cambio'
-    return time_label, reason
+    event_id = parts[0] if parts else stem
+    time_label = event_id.replace('-', ':')
+    reason_code = parts[1] if len(parts) >= 2 and parts[1] in REASON_LABELS else 'mov'
+    return event_id, time_label, reason_code, REASON_LABELS[reason_code]
 
 
 @never_cache
@@ -128,7 +133,7 @@ def camera_view(request):
 @never_cache
 @require_GET
 def camera_auth(request):
-    """Subpetición interna de Nginx (`auth_request`) para autorizar /stream y /snapshot."""
+    """Subpetición interna de Nginx (`auth_request`) para autorizar /stream, /snapshot y /audio."""
     if _is_superuser(request):
         return HttpResponse(status=204)
     return HttpResponse(status=401)
@@ -203,13 +208,15 @@ def camera_motion_check(request):
 @never_cache
 @require_GET
 def camera_gallery(request):
-    """Lista las capturas guardadas por el sensor, agrupadas por día (más reciente primero)."""
+    """Lista las capturas agrupadas por día y por ráfaga/evento (más reciente primero)."""
     if not _is_superuser(request):
         return JsonResponse({'error': 'unauthorized'}, status=401)
 
     base = _capture_dir()
     days = []
+    total_events = 0
     total_photos = 0
+
     if base.is_dir():
         day_dirs = sorted(
             (p for p in base.iterdir() if p.is_dir() and DAY_RE.match(p.name)),
@@ -217,38 +224,69 @@ def camera_gallery(request):
             reverse=True,
         )
         for day_dir in day_dirs:
-            photo_files = sorted(
-                (p for p in day_dir.iterdir() if p.is_file() and PHOTO_RE.match(p.name)),
-                key=lambda p: p.name,
-                reverse=True,
-            )
-            if not photo_files:
+            events_map = {}
+            audio_by_event = {}
+
+            for entry in day_dir.iterdir():
+                if not entry.is_file():
+                    continue
+                if PHOTO_RE.match(entry.name):
+                    ev_id, time_label, reason_code, reason_label = _parse_capture_name(entry.name)
+                    ev = events_map.setdefault(ev_id, {
+                        'id': ev_id,
+                        'time': time_label,
+                        'reason_code': reason_code,
+                        'reason': reason_label,
+                        'photos': [],
+                        'audio_url': None,
+                        'sound_detected': False,
+                    })
+                    ev['photos'].append({
+                        'name': entry.name,
+                        'url': reverse('home_page:camera_gallery_photo', args=[day_dir.name, entry.name]),
+                    })
+                elif AUDIO_RE.match(entry.name):
+                    ev_id = entry.stem.split('_')[0]
+                    audio_by_event[ev_id] = (
+                        reverse('home_page:camera_gallery_audio', args=[day_dir.name, entry.name]),
+                        '_snd.' in entry.name,
+                    )
+
+            if not events_map:
                 continue
-            photos = []
-            for p in photo_files:
-                time_label, reason = _parse_photo_meta(p.name)
-                photos.append({
-                    'name': p.name,
-                    'time': time_label,
-                    'reason': reason,
-                    'url': reverse('home_page:camera_gallery_photo', args=[day_dir.name, p.name]),
-                })
-            total_photos += len(photos)
+
+            events = []
+            day_photo_count = 0
+            for ev_id in sorted(events_map.keys(), reverse=True):
+                ev = events_map[ev_id]
+                ev['photos'].sort(key=lambda item: item['name'])
+                ev['count'] = len(ev['photos'])
+                if ev_id in audio_by_event:
+                    ev['audio_url'], ev['sound_detected'] = audio_by_event[ev_id]
+                day_photo_count += ev['count']
+                events.append(ev)
+
+            total_events += len(events)
+            total_photos += day_photo_count
             days.append({
                 'date': day_dir.name,
-                'count': len(photos),
-                'photos': photos,
+                'event_count': len(events),
+                'photo_count': day_photo_count,
+                'events': events,
             })
 
-    return JsonResponse({'days': days, 'total_photos': total_photos})
+    return JsonResponse({
+        'days': days,
+        'total_events': total_events,
+        'total_photos': total_photos,
+    })
 
 
 @require_GET
 def camera_gallery_photo(request, day, filename):
-    """Sirve una captura privada de la galería solo al superusuario."""
     if not _is_superuser(request):
         return HttpResponse(status=401)
-    target = _safe_photo_path(day, filename)
+    target = _safe_media_path(day, filename, PHOTO_RE)
     if target is None or not target.is_file():
         raise Http404('Captura no encontrada')
     response = FileResponse(open(target, 'rb'), content_type='image/jpeg')
@@ -256,32 +294,64 @@ def camera_gallery_photo(request, day, filename):
     return response
 
 
+@require_GET
+def camera_gallery_audio(request, day, filename):
+    if not _is_superuser(request):
+        return HttpResponse(status=401)
+    target = _safe_media_path(day, filename, AUDIO_RE)
+    if target is None or not target.is_file():
+        raise Http404('Audio no encontrado')
+    response = FileResponse(open(target, 'rb'), content_type='audio/wav')
+    response['Cache-Control'] = 'private, max-age=3600'
+    return response
+
+
 @never_cache
 @require_POST
 def camera_gallery_delete(request):
-    """Elimina una foto o un día completo de la galería."""
+    """Elimina una foto, una ráfaga/evento completo o un día completo."""
     if not _is_superuser(request):
         return JsonResponse({'error': 'unauthorized'}, status=401)
     data = _read_request_data(request)
     day = str(data.get('day') or '').strip()
+    event_id = str(data.get('event') or '').strip()
     filename = str(data.get('filename') or '').strip()
 
     if filename:
-        target = _safe_photo_path(day, filename)
+        target = _safe_media_path(day, filename, PHOTO_RE)
         if target is None or not target.is_file():
             return JsonResponse({'error': 'not_found'}, status=404)
         target.unlink()
-        # Si el día quedó vacío, borrar la carpeta también
-        day_dir = target.parent
-        try:
-            if day_dir.is_dir() and not any(day_dir.iterdir()):
-                day_dir.rmdir()
-        except OSError:
-            pass
+        _cleanup_empty_day(target.parent)
         return JsonResponse({'deleted': 1, 'day': day, 'filename': filename})
+
+    if event_id:
+        if not EVENT_RE.match(event_id):
+            return JsonResponse({'error': 'invalid_event'}, status=400)
+        day_dir = _safe_day_path(day)
+        if day_dir is None or not day_dir.is_dir():
+            return JsonResponse({'error': 'not_found'}, status=404)
+        deleted = 0
+        prefix = f'{event_id}_'
+        for entry in list(day_dir.iterdir()):
+            if entry.is_file() and entry.name.startswith(prefix):
+                entry.unlink()
+                deleted += 1
+        if not deleted:
+            return JsonResponse({'error': 'not_found'}, status=404)
+        _cleanup_empty_day(day_dir)
+        return JsonResponse({'deleted': deleted, 'day': day, 'event': event_id})
 
     day_dir = _safe_day_path(day)
     if day_dir is None or not day_dir.is_dir():
         return JsonResponse({'error': 'not_found'}, status=404)
     shutil.rmtree(day_dir)
     return JsonResponse({'deleted_day': day})
+
+
+def _cleanup_empty_day(day_dir):
+    try:
+        if day_dir.is_dir() and not any(day_dir.iterdir()):
+            day_dir.rmdir()
+    except OSError:
+        pass

@@ -13,11 +13,13 @@
         galleryDelete: app.dataset.galleryDeleteUrl,
         stream: app.dataset.streamUrl,
         snapshot: app.dataset.snapshotUrl,
+        audio: app.dataset.audioUrl,
     };
 
     const csrfInput = app.querySelector('input[name="csrfmiddlewaretoken"]');
     const csrfToken = csrfInput ? csrfInput.value : '';
 
+    const liveAudioEl = document.getElementById('cam-live-audio');
     const statePill = document.getElementById('cam-state-pill');
     const stateText = document.getElementById('cam-state-text');
     const usbChip = document.getElementById('cam-usb-chip');
@@ -34,6 +36,7 @@
     const motionSwitchLabel = document.getElementById('motion-switch-label');
 
     const btnToggle = document.getElementById('btn-toggle');
+    const btnAudio = document.getElementById('btn-audio');
     const btnSnapshot = document.getElementById('btn-snapshot');
     const btnGallery = document.getElementById('btn-gallery');
     const galleryBadge = document.getElementById('gallery-badge');
@@ -46,13 +49,16 @@
     const galleryDaysEl = document.getElementById('gallery-days');
     const galleryGridEl = document.getElementById('gallery-grid');
     const galleryEmptyEl = document.getElementById('gallery-empty');
+    const btnTimelapse = document.getElementById('btn-timelapse');
     const btnMotionCheck = document.getElementById('btn-motion-check');
     const btnDeleteDay = document.getElementById('btn-delete-day');
 
-    // Lightbox
+    // Lightbox (ráfagas y timelapse)
     const lightbox = document.getElementById('cam-lightbox');
     const lightboxImg = document.getElementById('lightbox-img');
+    const lightboxAudio = document.getElementById('lightbox-audio');
     const lightboxCaption = document.getElementById('lightbox-caption');
+    const lightboxPlay = document.getElementById('lightbox-play');
     const lightboxDownload = document.getElementById('lightbox-download');
     const lightboxDelete = document.getElementById('lightbox-delete');
     const lightboxPrev = document.getElementById('lightbox-prev');
@@ -67,6 +73,8 @@
 
     let paused = false;
     let streamActive = false;
+    let audioOn = false;
+    let audioAvailable = false;
     let heartbeatTimer = null;
     let pollTimer = null;
     let reconnectTimer = null;
@@ -74,7 +82,13 @@
 
     let galleryData = [];
     let selectedDay = '';
-    let lightboxIndex = -1;
+
+    // Estado del lightbox: puede mostrar una ráfaga (event) o un timelapse del día
+    let lbMode = 'event'; // 'event' | 'timelapse'
+    let lbEvent = null;
+    let lbFrames = [];
+    let lbIndex = 0;
+    let lbPlayTimer = null;
 
     function updateClock() {
         const now = new Date();
@@ -112,12 +126,34 @@
         if (sub !== undefined) overlaySub.textContent = sub;
     }
 
+    function stopLiveAudio() {
+        audioOn = false;
+        liveAudioEl.pause();
+        liveAudioEl.removeAttribute('src');
+        liveAudioEl.load();
+        btnAudio.textContent = '🔇 Audio';
+        btnAudio.setAttribute('aria-pressed', 'false');
+        btnAudio.classList.remove('btn--audio-on');
+    }
+
+    function startLiveAudio() {
+        if (!streamActive || paused) return;
+        audioOn = true;
+        btnAudio.textContent = '🔊 Audio';
+        btnAudio.setAttribute('aria-pressed', 'true');
+        btnAudio.classList.add('btn--audio-on');
+        liveAudioEl.src = `${urls.audio}?t=${Date.now()}`;
+        liveAudioEl.play().catch(() => {
+            stopLiveAudio();
+        });
+    }
+
     function updateMotionUI(motion) {
         if (!motion) return;
         motionToggle.checked = Boolean(motion.enabled);
         if (motion.checking) {
             motionSwitchLabel.textContent = 'Revisando…';
-            galleryMotionStatus.textContent = 'Analizando movimiento en la imagen…';
+            galleryMotionStatus.textContent = 'Analizando imagen y sonido…';
             btnMotionCheck.disabled = true;
             if (!motionPollTimer) {
                 motionPollTimer = setTimeout(async () => {
@@ -180,6 +216,10 @@
         const isLive = state === 'on' && !paused;
         btnSnapshot.disabled = !isLive;
         btnFullscreen.disabled = !isLive;
+        btnAudio.disabled = !(isLive && audioAvailable);
+        if (!isLive && audioOn) {
+            stopLiveAudio();
+        }
 
         if (state === 'error' || state === 'unavailable') {
             detachStream();
@@ -203,6 +243,7 @@
         streamActive = false;
         streamImg.hidden = true;
         streamImg.removeAttribute('src');
+        if (audioOn) stopLiveAudio();
     }
 
     function clearTimers() {
@@ -256,6 +297,7 @@
 
     function handleDaemonPayload(data) {
         if (!data) return;
+        audioAvailable = Boolean(data.audio_available);
         if (data.motion) updateMotionUI(data.motion);
         if (paused) return;
 
@@ -337,10 +379,9 @@
         }
     }
 
-    // --- Galería por días ---
-    function currentDayPhotos() {
-        const day = galleryData.find((d) => d.date === selectedDay);
-        return day ? day.photos : [];
+    // --- Galería agrupada por días y eventos ---
+    function currentDayObj() {
+        return galleryData.find((d) => d.date === selectedDay) || null;
     }
 
     function renderGallery() {
@@ -350,6 +391,7 @@
         if (!galleryData.length) {
             galleryEmptyEl.hidden = false;
             btnDeleteDay.hidden = true;
+            btnTimelapse.hidden = true;
             return;
         }
 
@@ -357,7 +399,10 @@
         if (!galleryData.some((d) => d.date === selectedDay)) {
             selectedDay = galleryData[0].date;
         }
-        btnDeleteDay.hidden = !selectedDay;
+
+        const dayObj = currentDayObj();
+        btnDeleteDay.hidden = !dayObj;
+        btnTimelapse.hidden = !(dayObj && dayObj.photo_count > 1);
 
         galleryData.forEach((day) => {
             const tab = document.createElement('button');
@@ -365,7 +410,7 @@
             tab.className = 'gallery-day-tab';
             tab.setAttribute('role', 'tab');
             tab.setAttribute('aria-selected', day.date === selectedDay ? 'true' : 'false');
-            tab.textContent = `${formatDayLabel(day.date)} (${day.count})`;
+            tab.textContent = `${formatDayLabel(day.date)} (${day.event_count})`;
             tab.addEventListener('click', () => {
                 selectedDay = day.date;
                 renderGallery();
@@ -373,28 +418,45 @@
             galleryDaysEl.appendChild(tab);
         });
 
-        const photos = currentDayPhotos();
-        photos.forEach((photo, idx) => {
+        if (!dayObj) return;
+        dayObj.events.forEach((ev) => {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'gallery-item';
 
             const img = document.createElement('img');
-            img.src = photo.url;
-            img.alt = `Captura ${selectedDay} ${photo.time}`;
+            img.src = ev.photos[0].url;
+            img.alt = `Captura ${selectedDay} ${ev.time}`;
             img.loading = 'lazy';
+
+            const badges = document.createElement('div');
+            badges.className = 'gallery-item-badges';
+            if (ev.count > 1) {
+                const countBadge = document.createElement('span');
+                countBadge.className = 'gallery-badge';
+                countBadge.textContent = `${ev.count} fotos`;
+                badges.appendChild(countBadge);
+            }
+            if (ev.audio_url) {
+                const sndBadge = document.createElement('span');
+                sndBadge.className = ev.sound_detected
+                    ? 'gallery-badge gallery-badge--sound'
+                    : 'gallery-badge';
+                sndBadge.textContent = ev.sound_detected ? '🔊 Sonido' : '🔊';
+                badges.appendChild(sndBadge);
+            }
 
             const meta = document.createElement('div');
             meta.className = 'gallery-item-meta';
             const timeSpan = document.createElement('span');
-            timeSpan.textContent = photo.time;
+            timeSpan.textContent = ev.time;
             const reasonSpan = document.createElement('span');
             reasonSpan.className = 'gallery-item-reason';
-            reasonSpan.textContent = photo.reason;
+            reasonSpan.textContent = ev.reason;
             meta.append(timeSpan, reasonSpan);
 
-            btn.append(img, meta);
-            btn.addEventListener('click', () => openLightbox(idx));
+            btn.append(img, badges, meta);
+            btn.addEventListener('click', () => openEventLightbox(ev));
             galleryGridEl.appendChild(btn);
         });
     }
@@ -404,9 +466,9 @@
             const data = await fetchJson(urls.gallery);
             if (!data) return;
             galleryData = data.days || [];
-            if (typeof data.total_photos === 'number') {
-                galleryBadge.hidden = data.total_photos === 0;
-                galleryBadge.textContent = data.total_photos > 99 ? '99+' : String(data.total_photos);
+            if (typeof data.total_events === 'number') {
+                galleryBadge.hidden = data.total_events === 0;
+                galleryBadge.textContent = data.total_events > 99 ? '99+' : String(data.total_events);
             }
             renderGallery();
         } catch (_err) {
@@ -423,33 +485,131 @@
         galleryModal.hidden = true;
     }
 
-    function openLightbox(idx) {
-        const photos = currentDayPhotos();
-        if (!photos.length || idx < 0 || idx >= photos.length) return;
-        lightboxIndex = idx;
-        const photo = photos[idx];
-        lightboxImg.src = photo.url;
-        lightboxCaption.textContent = `${formatDayLabel(selectedDay)} · ${photo.time} (${photo.reason})`;
-        lightboxDownload.href = photo.url;
-        lightboxDownload.download = `gatovision-${selectedDay}_${photo.name}`;
-        lightboxPrev.hidden = photos.length <= 1;
-        lightboxNext.hidden = photos.length <= 1;
+    // --- Lightbox (ráfagas + audio + timelapse) ---
+    function stopLightboxPlayback() {
+        if (lbPlayTimer) {
+            clearInterval(lbPlayTimer);
+            lbPlayTimer = null;
+        }
+        lightboxPlay.textContent = '▶ Reproducir';
+    }
+
+    function toggleLightboxPlayback() {
+        if (lbPlayTimer) {
+            stopLightboxPlayback();
+            return;
+        }
+        if (lbFrames.length <= 1) return;
+        lightboxPlay.textContent = '⏸ Pausar';
+        const interval = lbMode === 'timelapse' ? 350 : 420;
+        lbPlayTimer = setInterval(() => {
+            lbIndex = (lbIndex + 1) % lbFrames.length;
+            renderLightboxFrame();
+        }, interval);
+    }
+
+    function renderLightboxFrame() {
+        const frame = lbFrames[lbIndex];
+        if (!frame) return;
+        lightboxImg.src = frame.url;
+        lightboxCaption.textContent = `${frame.caption} (${lbIndex + 1}/${lbFrames.length})`;
+        lightboxDownload.href = frame.url;
+        lightboxDownload.download = `gatovision-${selectedDay}_${frame.name}`;
+    }
+
+    function openEventLightbox(ev) {
+        stopLightboxPlayback();
+        lbMode = 'event';
+        lbEvent = ev;
+        lbFrames = ev.photos.map((p) => ({
+            url: p.url,
+            name: p.name,
+            caption: `${formatDayLabel(selectedDay)} · ${ev.time} · ${ev.reason}`,
+        }));
+        lbIndex = 0;
+
+        if (ev.audio_url) {
+            lightboxAudio.hidden = false;
+            lightboxAudio.src = ev.audio_url;
+        } else {
+            lightboxAudio.hidden = true;
+            lightboxAudio.pause();
+            lightboxAudio.removeAttribute('src');
+        }
+
+        const multi = lbFrames.length > 1;
+        lightboxPrev.hidden = !multi;
+        lightboxNext.hidden = !multi;
+        lightboxPlay.hidden = !multi;
+        lightboxDelete.hidden = false;
+        lightboxDelete.textContent = multi ? 'Borrar ráfaga' : 'Borrar';
+
+        renderLightboxFrame();
         lightbox.hidden = false;
+        if (multi) {
+            toggleLightboxPlayback();
+        }
+    }
+
+    function openDayTimelapse() {
+        const dayObj = currentDayObj();
+        if (!dayObj) return;
+        stopLightboxPlayback();
+        lbMode = 'timelapse';
+        lbEvent = null;
+        lbFrames = [];
+        // Orden cronológico ascendente para el timelapse del día
+        const chronological = [...dayObj.events].reverse();
+        chronological.forEach((ev) => {
+            ev.photos.forEach((p) => {
+                lbFrames.push({
+                    url: p.url,
+                    name: p.name,
+                    caption: `Timelapse ${formatDayLabel(selectedDay)} · ${ev.time} · ${ev.reason}`,
+                });
+            });
+        });
+        if (!lbFrames.length) return;
+        lbIndex = 0;
+
+        lightboxAudio.hidden = true;
+        lightboxAudio.pause();
+        lightboxAudio.removeAttribute('src');
+        lightboxPrev.hidden = false;
+        lightboxNext.hidden = false;
+        lightboxPlay.hidden = false;
+        lightboxDelete.hidden = true;
+
+        renderLightboxFrame();
+        lightbox.hidden = false;
+        toggleLightboxPlayback();
     }
 
     function closeLightbox() {
+        stopLightboxPlayback();
+        lightboxAudio.pause();
+        lightboxAudio.removeAttribute('src');
         lightbox.hidden = true;
-        lightboxIndex = -1;
+        lbEvent = null;
+        lbFrames = [];
     }
 
     function stepLightbox(delta) {
-        const photos = currentDayPhotos();
-        if (!photos.length) return;
-        const next = (lightboxIndex + delta + photos.length) % photos.length;
-        openLightbox(next);
+        if (!lbFrames.length) return;
+        stopLightboxPlayback();
+        lbIndex = (lbIndex + delta + lbFrames.length) % lbFrames.length;
+        renderLightboxFrame();
     }
 
     // --- Eventos ---
+    btnAudio.addEventListener('click', () => {
+        if (audioOn) {
+            stopLiveAudio();
+        } else {
+            startLiveAudio();
+        }
+    });
+
     motionToggle.addEventListener('change', async () => {
         const desired = motionToggle.checked;
         motionToggle.disabled = true;
@@ -467,7 +627,7 @@
 
     btnMotionCheck.addEventListener('click', async () => {
         btnMotionCheck.disabled = true;
-        galleryMotionStatus.textContent = 'Analizando movimiento en la imagen…';
+        galleryMotionStatus.textContent = 'Analizando imagen y sonido…';
         try {
             const data = await postJson(urls.motionCheck, {});
             if (data && data.motion) {
@@ -479,6 +639,7 @@
     });
 
     btnGallery.addEventListener('click', openGallery);
+    btnTimelapse.addEventListener('click', openDayTimelapse);
     galleryModal.querySelectorAll('[data-close-gallery]').forEach((el) => {
         el.addEventListener('click', closeGallery);
     });
@@ -500,13 +661,12 @@
     });
     lightboxPrev.addEventListener('click', () => stepLightbox(-1));
     lightboxNext.addEventListener('click', () => stepLightbox(1));
+    lightboxPlay.addEventListener('click', toggleLightboxPlayback);
 
     lightboxDelete.addEventListener('click', async () => {
-        const photos = currentDayPhotos();
-        const photo = photos[lightboxIndex];
-        if (!photo) return;
+        if (!lbEvent) return;
         try {
-            await postJson(urls.galleryDelete, { day: selectedDay, filename: photo.name });
+            await postJson(urls.galleryDelete, { day: selectedDay, event: lbEvent.id });
             closeLightbox();
             await loadGallery();
         } catch (_err) {
@@ -519,6 +679,10 @@
             if (ev.key === 'Escape') closeLightbox();
             else if (ev.key === 'ArrowLeft') stepLightbox(-1);
             else if (ev.key === 'ArrowRight') stepLightbox(1);
+            else if (ev.key === ' ') {
+                ev.preventDefault();
+                toggleLightboxPlayback();
+            }
         } else if (!galleryModal.hidden && ev.key === 'Escape') {
             closeGallery();
         }

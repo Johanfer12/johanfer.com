@@ -136,38 +136,50 @@ class CameraViewsTests(TestCase):
             day2 = base / '2026-12-23'
             day1.mkdir()
             day2.mkdir()
-            (day1 / '18-00-01_mov_1.jpg').write_bytes(b'\xff\xd8\xff\xd9')
-            (day2 / '09-30-05_cam_1.jpg').write_bytes(b'\xff\xd8\xff\xd9')
-            (day2 / '09-30-06_mov_2.jpg').write_bytes(b'\xff\xd8\xff\xd9')
+            (day1 / '18-00-01_ctrl_01.jpg').write_bytes(b'\xff\xd8\xff\xd9')
+            (day2 / '09-30-05_mov_01.jpg').write_bytes(b'\xff\xd8\xff\xd9')
+            (day2 / '09-30-05_mov_02.jpg').write_bytes(b'\xff\xd8\xff\xd9')
+            (day2 / '09-30-05_mov_snd.wav').write_bytes(b'RIFF\x24\x00\x00\x00WAVE')
             (base / 'config.json').write_text('{}', encoding='utf-8')
 
             with override_settings(CAM_CAPTURE_DIR=tmpdir):
                 list_resp = self.client.get('/camara/galeria/')
                 self.assertEqual(list_resp.status_code, 200)
                 data = list_resp.json()
+                self.assertEqual(data['total_events'], 2)
                 self.assertEqual(data['total_photos'], 3)
                 self.assertEqual([d['date'] for d in data['days']], ['2026-12-23', '2026-12-22'])
-                self.assertEqual(data['days'][0]['count'], 2)
+                ev = data['days'][0]['events'][0]
+                self.assertEqual(ev['id'], '09-30-05')
+                self.assertEqual(ev['count'], 2)
+                self.assertTrue(ev['sound_detected'])
+                self.assertIsNotNone(ev['audio_url'])
 
-                # Servir foto válida
-                photo_resp = self.client.get('/camara/galeria/foto/2026-12-23/09-30-05_cam_1.jpg/')
+                # Servir foto y audio válidos
+                photo_resp = self.client.get('/camara/galeria/foto/2026-12-23/09-30-05_mov_01.jpg/')
                 self.assertEqual(photo_resp.status_code, 200)
                 self.assertEqual(photo_resp['Content-Type'], 'image/jpeg')
                 self.assertIn('private', photo_resp['Cache-Control'])
                 photo_resp.close()
 
+                audio_resp = self.client.get('/camara/galeria/audio/2026-12-23/09-30-05_mov_snd.wav/')
+                self.assertEqual(audio_resp.status_code, 200)
+                self.assertEqual(audio_resp['Content-Type'], 'audio/wav')
+                audio_resp.close()
+
                 # Rechazar nombres inválidos / traversal
                 bad_resp = self.client.get('/camara/galeria/foto/2026-12-23/config.json/')
                 self.assertEqual(bad_resp.status_code, 404)
 
-                # Borrar una sola foto
-                del_one = self.client.post(
+                # Borrar ráfaga/evento completo (fotos + audio)
+                del_ev = self.client.post(
                     '/camara/galeria/eliminar/',
-                    data=json.dumps({'day': '2026-12-23', 'filename': '09-30-05_cam_1.jpg'}),
+                    data=json.dumps({'day': '2026-12-23', 'event': '09-30-05'}),
                     content_type='application/json',
                 )
-                self.assertEqual(del_one.status_code, 200)
-                self.assertFalse((day2 / '09-30-05_cam_1.jpg').exists())
+                self.assertEqual(del_ev.status_code, 200)
+                self.assertEqual(del_ev.json()['deleted'], 3)
+                self.assertFalse(day2.exists())
 
                 # Borrar un día completo
                 del_day = self.client.post(

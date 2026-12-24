@@ -24,8 +24,10 @@
     data-gallery-delete-url="{% url 'home_page:camera_gallery_delete' %}"
     data-stream-url="/camara/stream/"
     data-snapshot-url="/camara/snapshot/"
+    data-audio-url="/camara/audio/"
 >
     {% csrf_token %}
+    <audio id="cam-live-audio" preload="none" hidden></audio>
 
     <section class="camera-card" aria-label="Transmisión en vivo de GatoVisión">
         <div class="camera-status-bar">
@@ -39,7 +41,7 @@
             </div>
 
             <div class="camera-status-right">
-                <label class="motion-switch" title="Revisa cada 30 min si hay cambios y guarda capturas">
+                <label class="motion-switch" title="Revisa cada 30 min: 1 foto de control, 3 en cambio, hasta 12 en movimiento + audio">
                     <input type="checkbox" id="motion-toggle">
                     <span class="motion-switch-track" aria-hidden="true">
                         <span class="motion-switch-thumb"></span>
@@ -69,6 +71,7 @@
         <div class="camera-controls">
             <div class="camera-controls-group">
                 <button type="button" class="btn btn--primary" id="btn-toggle">Pausar</button>
+                <button type="button" class="btn btn--secondary" id="btn-audio" disabled aria-pressed="false">🔇 Audio</button>
                 <button type="button" class="btn btn--secondary" id="btn-snapshot" disabled>Tomar foto</button>
                 <button type="button" class="btn btn--secondary" id="btn-gallery">
                     Galería <span class="btn-badge" id="gallery-badge" hidden>0</span>
@@ -83,7 +86,7 @@
         </p>
     </section>
 
-    {# Modal de galería por días #}
+    {# Modal de galería agrupada por días y ráfagas #}
     <div class="cam-modal" id="gallery-modal" role="dialog" aria-modal="true" aria-labelledby="gallery-modal-title" hidden>
         <div class="cam-modal-backdrop" data-close-gallery></div>
         <div class="cam-modal-panel" role="document">
@@ -93,6 +96,7 @@
                     <p class="cam-modal-sub" id="gallery-motion-status">Sensor de movimiento apagado</p>
                 </div>
                 <div class="cam-modal-header-actions">
+                    <button type="button" class="btn btn--secondary btn--sm" id="btn-timelapse" hidden>▶ Timelapse</button>
                     <button type="button" class="btn btn--secondary btn--sm" id="btn-motion-check">Revisar ahora</button>
                     <button type="button" class="btn btn--danger btn--sm" id="btn-delete-day" hidden>Borrar día</button>
                     <button type="button" class="cam-modal-close" data-close-gallery aria-label="Cerrar galería">&times;</button>
@@ -108,17 +112,19 @@
         </div>
     </div>
 
-    {# Lightbox para ampliar una captura #}
-    <div class="cam-lightbox" id="cam-lightbox" role="dialog" aria-modal="true" aria-label="Foto ampliada" hidden>
+    {# Lightbox para ráfagas, timelapse y audio #}
+    <div class="cam-lightbox" id="cam-lightbox" role="dialog" aria-modal="true" aria-label="Visor de captura" hidden>
         <div class="cam-lightbox-backdrop" data-close-lightbox></div>
         <div class="cam-lightbox-content">
             <button type="button" class="cam-lightbox-close" data-close-lightbox aria-label="Cerrar">&times;</button>
             <button type="button" class="cam-lightbox-nav cam-lightbox-prev" id="lightbox-prev" aria-label="Anterior">&#8249;</button>
             <img id="lightbox-img" alt="Captura de GatoVisión">
             <button type="button" class="cam-lightbox-nav cam-lightbox-next" id="lightbox-next" aria-label="Siguiente">&#8250;</button>
+            <audio class="cam-lightbox-audio" id="lightbox-audio" controls hidden></audio>
             <div class="cam-lightbox-bar">
                 <span id="lightbox-caption"></span>
                 <div class="cam-lightbox-actions">
+                    <button type="button" class="btn btn--primary btn--sm" id="lightbox-play" hidden>▶ Reproducir</button>
                     <a class="btn btn--secondary btn--sm" id="lightbox-download" download>Descargar</a>
                     <button type="button" class="btn btn--danger btn--sm" id="lightbox-delete">Borrar</button>
                 </div>
